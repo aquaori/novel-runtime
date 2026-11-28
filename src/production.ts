@@ -4,15 +4,17 @@ import type {ModelProvider} from "./provider.js";
 import {makeChapterPipeline} from "./chapter-pipeline.js";
 import type {ContextRecord} from "./context.js";
 import {baseline,type Scene,type SkillModule} from "./skills.js";
+import {fuseContext} from "./semantic.js";
+import {BudgetProvider} from "./provider.js";
 import {defaultConfig,parseProjectConfig,type ProjectConfig} from "./project-config.js";
 export interface TaskInput {model:string;goal:string;query:string;scene:Scene;title:string;accountId?:string;}
 interface FrozenTask extends TaskInput {revision:number;number:number;records:ContextRecord[];modules:SkillModule[];config:ProjectConfig;}
-export function startTask(store:NovelStore,input:TaskInput,modules=baseline){
+export function startTask(store:NovelStore,input:TaskInput,modules=baseline,semantic:ContextRecord[]=[]){
  const active=store.getSetting("current-job"),prior=active?store.job(active):undefined;
  if(prior&&["pending","running","failed","awaiting_approval"].includes(prior.status))throw new Error("Resume or discard the current task first");
  const id=randomUUID(),raw=store.getSetting("project-config");
  const config=raw?parseProjectConfig(JSON.parse(raw)):defaultConfig;
- const records=store.context(input.query+" "+input.goal,config.recentChapters,true);
+ const records=fuseContext(store.context(input.query+" "+input.goal,config.recentChapters,true),semantic);
  const volumes=store.volumes();if(volumes.length){const volume=volumes.filter(v=>v.startChapter<=store.chapterCount()+1).at(-1);if(volume)records.push({id:"runtime-volume",source:"volume-plan",text:JSON.stringify(volume),required:true,score:1000,layer:"outline"});}
  const rules=store.constraints();if(rules.length)records.push({id:"runtime-constraints",source:"author-constraints",text:JSON.stringify(rules),required:true,score:1001,layer:"rules"});
  records.push({id:"runtime-project-config",source:"project-config",text:JSON.stringify(config),required:true,score:1000});
@@ -28,7 +30,7 @@ export async function runTask(store:NovelStore,id:string,provider:ModelProvider,
  if(!["pending","running","failed"].includes(job.status))throw new Error("Task is not resumable");
  store.setJobStatus(id,"running");
  try{
-   const graph=makeChapterPipeline(provider,store.events(),input.modules,{read:name=>{onStage?.(name);return store.job(id)?.stages[name];},write:(name,value)=>store.stage(id,name,value)},input.config,store.constraints());
+   const graph=makeChapterPipeline(new BudgetProvider(provider,input.config.requestBudget??48000),store.events(),input.modules,{read:name=>{onStage?.(name);return store.job(id)?.stages[name];},write:(name,value)=>store.stage(id,name,value)},input.config,store.constraints());
    const result=await graph.invoke({records:input.records,budget:input.config.contextBudget,scene:input.scene,goal:input.goal,chapter:{number:input.number,title:input.title,body:""},revision:input.revision});
    const candidate={...result.candidate,review:result.review,included:result.included,trace:result.trace,estimatedTokens:result.estimatedTokens,report:result.report};
    store.saveDraft("current",candidate);

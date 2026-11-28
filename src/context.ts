@@ -1,3 +1,5 @@
+import {getEncoding} from "js-tiktoken";
+let encoder:ReturnType<typeof getEncoding>|undefined;
 export interface ContextRecord {
   id: string;
   text: string;
@@ -16,8 +18,8 @@ export interface CompiledContext {
   trace: {id:string;source:string;included:boolean;score:number;chars:number;estimatedTokens:number;layer:string;reason:string[]}[];
 }
 // Deliberately conservative character-based budget; not a tokenizer.
-// UTF-8 byte heuristic, not a model tokenizer; Chinese characters generally cost more than Latin text.
-export function estimateTokens(text:string):number { return Math.ceil(new TextEncoder().encode(text).length/2); }
+// o200k_base BPE counts text tokens; server-side model framing and other encodings may differ.
+export function estimateTokens(text:string):number {encoder??=getEncoding("o200k_base");return encoder.encode(text,[],[]).length; }
 export function compileContext(records: readonly ContextRecord[], budget: number, tokenBudget=Infinity): CompiledContext {
   if (!Number.isSafeInteger(budget) || budget < 0) throw new Error("Invalid budget");
   const ids = new Set<string>();

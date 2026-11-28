@@ -1,3 +1,4 @@
+import {estimateTokens} from "./context.js";
 export interface Usage {inputTokens:number;outputTokens:number;totalTokens:number;}
 export interface GenerateRequest { instructions: string; context: string; signal?:AbortSignal; onDelta?:(text:string)=>void; }
 export interface ModelProvider { generate(request: GenerateRequest): Promise<string>; }
@@ -41,4 +42,9 @@ export class ResponsesProvider implements ModelProvider {
     if (!completed || !output.trim()) throw new Error("Incomplete or empty inference output");
     return output;
   }
+}
+
+export class BudgetProvider implements ModelProvider {
+ constructor(private readonly inner:ModelProvider,private readonly maxInput:number){}
+ generate(req:GenerateRequest){const tokens=estimateTokens(req.instructions)+estimateTokens(req.context)+64;if(tokens>this.maxInput)throw Error("Input exceeds configured request budget: "+tokens+" / "+this.maxInput+". Reduce context or Skill budget.");return this.inner.generate(req);}
 }

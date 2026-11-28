@@ -7,7 +7,7 @@ import {randomUUID} from "node:crypto";
 import {defaultConfig,parseProjectConfig} from "../src/project-config.js";
 import type {NarrativeEvent} from "../src/narrative.js";
 import {NovelStore,type Candidate} from "../src/store.js";
-import {ResponsesProvider,type ModelProvider} from "../src/provider.js";
+import {ResponsesProvider,BudgetProvider,type ModelProvider} from "../src/provider.js";
 import {prepareCandidate} from "../src/chapter-pipeline.js";
 import {startTask,runTask,type TaskInput} from "../src/production.js";
 import {importNovelSkill,importDeepReference} from "../src/skill-import.js";
@@ -20,6 +20,7 @@ import {exportProject,restoreProject} from "../src/project-backup.js";
 import {auditCandidate} from "../src/audit.js";
 import {ProjectLibrary,parseImportedChapter} from "../src/library.js";
 import {applyEdits,parseReview,structuredReviewPrompt} from "../src/review.js";
+import {OllamaEmbedding,fuseContext} from "../src/semantic.js";
 const dir=dirname(fileURLToPath(import.meta.url));
 let store:NovelStore,win:BrowserWindow,session:Session|undefined,hostId:string, busy=false;
 let credentials:string;
@@ -48,6 +49,7 @@ function provider(model:string):ModelProvider{
  return new ResponsesProvider(access,model,fetch,controller?.signal,text=>{if(stage==="write"&&!win.isDestroyed())win.webContents.send("novel:delta",text);},u=>store.recordUsage(store.getSetting("current-job"),stage,model,u));
 }
 function validateModel(model:unknown){return requireString(model,200);}
+async function semantic(query:string){const cfg=projectConfig();if(!cfg.embeddingModel)return [];return store.semanticContext(query,cfg.recentChapters,new OllamaEmbedding(cfg.embeddingModel),controller?.signal);}
 function projectConfig(){const s=store.getSetting("project-config");return s?parseProjectConfig(JSON.parse(s)):defaultConfig;}
 function branchPath(name:string){if(!validBranchName(name))throw new Error("Invalid branch name");return name==="main"?join(projectRoot,"novel.sqlite"):join(projectRoot,"branches",name+".sqlite");}
 function branchList(){return ["main",...readdirSync(join(projectRoot,"branches")).filter(n=>n.endsWith(".sqlite")).map(n=>n.slice(0,-7))];}
@@ -74,7 +76,7 @@ if(instance)app.whenReady().then(()=>{
  win.webContents.on("will-navigate",event=>event.preventDefault());
  handler("novel:status",()=>{
  const jobId=store.getSetting("current-job"),job=jobId?store.job(jobId):undefined;
- return {project,projects:projects(),volumes:store.volumes(),working:store.workingCopy()??null,entities:store.entities(),constraints:store.constraints(),latestEvents:store.latestEvents(),usage:store.usage(jobId),findings:store.loadDraft("current")?auditCandidate(store.loadDraft("current")!,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints()):[],chapters:store.chapterList(),documents:store.documentList(),revision:store.revision(),account:demo?"Demo · 无网络":session?.email??(session?"Connected":null),branch,branches:branchList(),config:projectConfig(),demo,accounts:vault.profiles.map(p=>({id:p.registration.clientId,label:(p.registration.email??"ChatGPT")+" · "+p.registration.clientId.slice(-6),connected:!!p.session})),activeAccount:vault.activeId??null,draft:store.loadDraft("current")??null,job:job?{id:job.id,status:job.status,stages:Object.keys(job.stages),model:(job.input as TaskInput).model,review:(job.stages.review as {review?:string}|undefined)?.review,included:(job.stages.context as {included?:string[]}|undefined)?.included}:null,skill:modules.map(m=>m.id)};
+ return {project,projects:projects(),embedding:projectConfig().embeddingModel?store.embeddingStats(projectConfig().embeddingModel!):null,volumes:store.volumes(),working:store.workingCopy()??null,entities:store.entities(),constraints:store.constraints(),latestEvents:store.latestEvents(),usage:store.usage(jobId),findings:store.loadDraft("current")?auditCandidate(store.loadDraft("current")!,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints()):[],chapters:store.chapterList(),documents:store.documentList(),revision:store.revision(),account:demo?"Demo · 无网络":session?.email??(session?"Connected":null),branch,branches:branchList(),config:projectConfig(),demo,accounts:vault.profiles.map(p=>({id:p.registration.clientId,label:(p.registration.email??"ChatGPT")+" · "+p.registration.clientId.slice(-6),connected:!!p.session})),activeAccount:vault.activeId??null,draft:store.loadDraft("current")??null,job:job?{id:job.id,status:job.status,stages:Object.keys(job.stages),model:(job.input as TaskInput).model,review:(job.stages.review as {review?:string}|undefined)?.review,included:(job.stages.context as {included?:string[]}|undefined)?.included}:null,skill:modules.map(m=>m.id)};
  });
  handler("novel:login",async a=>{
  if(demo)throw new Error("Demo mode");
@@ -111,9 +113,10 @@ if(instance)app.whenReady().then(()=>{
  handler("novel:volumes",a=>{store.setVolumes(a);return true;});
  handler("novel:entities",a=>{store.setEntities(a);return true;});
  handler("novel:constraints",a=>{store.setConstraints(a);return true;});
- handler("novel:inspect",a=>{
+ handler("novel:embed",async()=>{const model=projectConfig().embeddingModel;if(!model)throw Error("Enable a local embedding model first");return store.buildEmbeddings(new OllamaEmbedding(model),controller?.signal,(n,total)=>progress("embedding "+n+"/"+total));});
+ handler("novel:inspect",async a=>{
  const conf=projectConfig(),q=requireString(a.query,12000);
- return compileContext(store.context(q,conf.recentChapters,true),conf.contextBudget,conf.tokenBudget);
+ return compileContext(fuseContext(store.context(q,conf.recentChapters,true),await semantic(q)),conf.contextBudget,conf.tokenBudget);
  });
  handler("novel:versions",a=>{if(!Number.isSafeInteger(a)||a<1)throw Error("Invalid chapter number");return store.versions(a);});
  handler("novel:history",a=>{if(!Number.isSafeInteger(a)||a<0||a>store.chapterCount())throw Error("Invalid chapter number");return [...store.state(a)].flatMap(([entity,fields])=>[...fields].map(([field,value])=>({entity,field,value})));});
@@ -153,7 +156,7 @@ if(instance)app.whenReady().then(()=>{
   const model=validateModel(a.model),goal=requireString(a.goal,10000),query=requireString(a.query,2000);
   if(!goal.trim()||!sceneTypes.includes(a.scene as Scene))throw new Error("Invalid chapter task");
   if(store.loadDraft("current"))throw new Error("Confirm or discard the existing draft before starting a new task");
-  const p=provider(model);const id=startTask(store,{model,goal,query,scene:a.scene,title:requireString(a.title,500),accountId:accountId()},modules);
+  const p=provider(model);const vectors=await semantic(query+" "+goal);const id=startTask(store,{model,goal,query,scene:a.scene,title:requireString(a.title,500),accountId:accountId()},modules,vectors);
   return runTask(store,id,p,progress);
  });
  handler("novel:resume",async()=>{
@@ -165,7 +168,7 @@ if(instance)app.whenReady().then(()=>{
  handler("novel:prepare",async a=>{
   const old=store.loadDraft("current");if(!old)throw new Error("No draft");if(old.expectedRevision!==store.revision()&&a.rebase!==true)throw new Error("Draft is stale; explicitly revalidate against current canon");
   const chapter={...old.chapter,body:requireString(a.body),title:requireString(a.title,500)};
-  const p=provider(validateModel(a.model)),compiled=compileContext(store.context(requireString(a.query,2000),projectConfig().recentChapters,true),projectConfig().contextBudget,projectConfig().tokenBudget);
+  const p=new BudgetProvider(provider(validateModel(a.model)),projectConfig().requestBudget??48000),compiled=compileContext(store.context(requireString(a.query,2000),projectConfig().recentChapters,true),projectConfig().contextBudget,projectConfig().tokenBudget);
   progress("review");
   const review=await p.generate({instructions:structuredReviewPrompt,context:JSON.stringify({references:compiled.text,chapter})});
   progress("extract");
@@ -174,7 +177,7 @@ if(instance)app.whenReady().then(()=>{
  });
  handler("novel:revise",async a=>{
  const old=store.loadDraft("current");if(!old||old.expectedRevision!==store.revision())throw new Error("No current draft or draft is stale");
- const p=provider(validateModel(a.model)),body=requireString(a.body),title=requireString(a.title,500);
+ const p=new BudgetProvider(provider(validateModel(a.model)),projectConfig().requestBudget??48000),body=requireString(a.body),title=requireString(a.title,500);
  const context=compileContext(store.context(requireString(a.query,2000),projectConfig().recentChapters,true),projectConfig().contextBudget,projectConfig().tokenBudget).text;
  progress("write");
  const selection=typeof a.selection==="string"?requireString(a.selection,10000):"";

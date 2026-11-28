@@ -5,6 +5,7 @@ import type { ContextRecord } from "./context.js";
 import {rankRecords,expandQuery,validateEntities,indexTerms,queryTerms,scoreChunk,splitText,type EntityLink} from "./retrieval.js";
 import {checkConstraints,validateConstraints,type Constraint} from "./constraints.js";
 import {parseVolumes,type Volume} from "./library.js";
+import {cosine,unitVector,type EmbeddingProvider} from "./semantic.js";
 
 export interface WorkingCopy {number:number;title:string;body:string;revision:number;updatedAt:number;}
 export interface Chapter { number: number; title: string; body: string; }
@@ -30,6 +31,7 @@ export class NovelStore {
       CREATE TABLE IF NOT EXISTS chunks (id INTEGER PRIMARY KEY, parent TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, text TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS chunks_parent ON chunks(parent);
       CREATE VIRTUAL TABLE IF NOT EXISTS chunk_search USING fts5(terms);
+      CREATE TABLE IF NOT EXISTS embeddings (chunk INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE, model TEXT NOT NULL, vector TEXT NOT NULL, PRIMARY KEY(chunk,model));
     `);
     if(this.getSetting("latest-events-v1")!=="ready"){
       this.db.exec("BEGIN IMMEDIATE");try{this.db.exec("DELETE FROM latest_events");for(const e of this.events())this.projectEvent(e);this.setSetting("latest-events-v1","ready");this.db.exec("COMMIT");}catch(e){this.db.exec("ROLLBACK");this.db.close();throw e;}
@@ -136,6 +138,36 @@ export class NovelStore {
    for(const c of splitText(text)){const row=insert.run(id,c.start,c.end,c.text);fts.run(row.lastInsertRowid,indexTerms(c.text));}
   }
   private index(id:string,text:string){this.db.prepare("DELETE FROM search WHERE id=?").run(id);this.db.prepare("INSERT INTO search VALUES(?,?)").run(id,text);this.indexChunks(id,text);}
+  embeddingStats(model:string){const total=Number(this.db.prepare("SELECT COUNT(*) AS n FROM chunks").get()!.n),indexed=Number(this.db.prepare("SELECT COUNT(*) AS n FROM embeddings WHERE model=?").get(model)!.n);return {total,indexed};}
+  async buildEmbeddings(provider:EmbeddingProvider,signal?:AbortSignal,onProgress?:(indexed:number,total:number)=>void){
+    // Explicit user action; completed batches persist, cancelled batches can be retried.
+    while(true){
+      signal?.throwIfAborted();
+      const rows=this.db.prepare("SELECT c.id,c.text FROM chunks c WHERE NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.chunk=c.id AND e.model=?) ORDER BY c.id LIMIT 16").all(provider.model);
+      if(!rows.length)return this.embeddingStats(provider.model);
+      const vectors=await provider.embed(rows.map(r=>String(r.text)),signal);
+      if(vectors.length!==rows.length)throw Error("Embedding count mismatch");
+      signal?.throwIfAborted();
+      this.db.exec("BEGIN IMMEDIATE");
+      try{
+       const insert=this.db.prepare("INSERT OR REPLACE INTO embeddings VALUES(?,?,?)");
+       for(let i=0;i<rows.length;i++)insert.run(Number(rows[i].id),provider.model,JSON.stringify(unitVector(vectors[i])));
+       this.db.exec("COMMIT");
+      }catch(e){this.db.exec("ROLLBACK");throw e;}
+      const stats=this.embeddingStats(provider.model);onProgress?.(stats.indexed,stats.total);
+    }
+  }
+  async semanticContext(query:string,recent:number,provider:EmbeddingProvider,signal?:AbortSignal):Promise<ContextRecord[]>{
+    if(!query.trim()||!this.embeddingStats(provider.model).indexed)return [];
+    const [q]=await provider.embed([query],signal),vector=unitVector(q);
+    const max=this.chapterCount(),skip=new Set(this.db.prepare("SELECT id FROM documents WHERE required=1").all().map(x=>String(x.id)));
+    const hits:{row:Record<string,unknown>;similarity:number}[]=[];
+    for(const row of this.db.prepare("SELECT c.parent,c.start,c.end,c.text,e.vector FROM embeddings e JOIN chunks c ON c.id=e.chunk WHERE e.model=?").iterate(provider.model)){
+      const parent=String(row.parent);if(skip.has(parent)||parent.startsWith("chapter:")&&Number(parent.slice(8))>max-recent)continue;
+      const similarity=cosine(vector,JSON.parse(String(row.vector)));if(similarity>0.25)hits.push({row,similarity});
+    }
+    return hits.sort((a,b)=>b.similarity-a.similarity).slice(0,30).map(({row,similarity})=>{const parent=String(row.parent),start=Number(row.start);return {id:"chunk:"+JSON.stringify([parent,start]),source:(parent.startsWith("chapter:")?parent:"document:"+parent)+"#"+start+"-"+row.end,text:String(row.text),required:false,score:similarity*15,layer:"history",reason:["local-semantic:"+similarity.toFixed(3)]};});
+  }
   private indexedContext(query:string,recent:number):ContextRecord[]{
     const entities=this.entities(),expanded=expandQuery(query,entities),terms=queryTerms(query,entities),out:ContextRecord[]=[],seen=new Set<string>(),recentIds=new Set<number>();
     for(const row of this.db.prepare("SELECT id,title,body FROM documents WHERE required=1 ORDER BY id").all()){
