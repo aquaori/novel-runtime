@@ -9,15 +9,26 @@
   "scripts": {
     "test": "tsx --test tests/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "demo": "tsx src/demo.ts"
+    "demo": "tsx src/demo.ts",
+    "build": "node scripts/build.mjs",
+    "start": "npm run build && electron .",
+    "benchmark": "tsx --test tests/benchmark.test.ts"
   },
   "dependencies": {
     "@langchain/langgraph": "^0.2.74",
-    "@langchain/core": "^0.3.40"
+    "@langchain/core": "^0.3.40",
+    "jose": "^6.0.11",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
     "tsx": "^4.19.3",
-    "typescript": "^5.8.3"
-  }
+    "typescript": "^5.8.3",
+    "electron": "^36.9.5",
+    "esbuild": "^0.25.5",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6"
+  },
+  "main": "dist/main.mjs"
 }

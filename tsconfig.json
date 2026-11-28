@@ -8,10 +8,13 @@
     "skipLibCheck": true,
     "types": [
       "node"
-    ]
+    ],
+    "jsx": "react-jsx"
   },
   "include": [
     "src/**/*.ts",
-    "tests/**/*.ts"
+    "tests/**/*.ts",
+    "desktop/**/*.ts",
+    "desktop/**/*.tsx"
   ]
 }
