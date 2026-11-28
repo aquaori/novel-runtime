@@ -4,7 +4,7 @@ import { projectNarrative, eventKey, type NarrativeEvent } from "./narrative.js"
 import type { ContextRecord } from "./context.js";
 
 export interface Chapter { number: number; title: string; body: string; }
-export interface Candidate { chapter: Chapter; events: NarrativeEvent[]; expectedRevision: number; }
+export interface Candidate { chapter: Chapter; events: NarrativeEvent[]; expectedRevision: number; review?:string; included?:string[]; }
 export class NovelStore {
   private readonly db: DatabaseSync;
   constructor(path: string) {
@@ -48,7 +48,9 @@ export class NovelStore {
       this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");
     }catch(e){this.db.exec("ROLLBACK");throw e;}
   }
-  discardDraft(id:string){this.db.prepare("DELETE FROM drafts WHERE id=?").run(id);}
+  discardDraft(id:string,jobId?:string){
+    this.db.exec("BEGIN IMMEDIATE");try{this.db.prepare("DELETE FROM drafts WHERE id=?").run(id);if(jobId)this.setJobStatus(jobId,"discarded");this.db.exec("COMMIT");}catch(e){this.db.exec("ROLLBACK");throw e;}
+  }
   revision(){return Number(this.db.prepare("SELECT revision FROM meta WHERE id=1").get()!.revision);}
   chapters(): Chapter[] {return this.db.prepare("SELECT number,title,body FROM chapters ORDER BY number").all().map(r=>({number:Number(r.number),title:String(r.title),body:String(r.body)}));}
   events(): NarrativeEvent[]{return this.db.prepare("SELECT payload FROM events ORDER BY chapter,rowid").all().map(r=>JSON.parse(String(r.payload)));}
@@ -119,7 +121,7 @@ export class NovelStore {
   }
   saveDraft(id:string,candidate:Candidate){if(!id)throw new Error("Missing draft ID");this.db.prepare("INSERT INTO drafts VALUES(?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload").run(id,JSON.stringify(candidate));}
   loadDraft(id:string):Candidate|undefined{const r=this.db.prepare("SELECT payload FROM drafts WHERE id=?").get(id);return r?JSON.parse(String(r.payload)):undefined;}
-  commit(id:string,approved:boolean){
+  commit(id:string,approved:boolean,jobId?:string){
     if(approved!==true)throw new Error("Author approval required");
     this.db.exec("BEGIN IMMEDIATE");
     try{
@@ -137,6 +139,7 @@ export class NovelStore {
       for(const e of accepted)this.db.prepare("INSERT INTO events VALUES(?,?,?)").run(e.id,e.chapter,JSON.stringify(e));
       this.index("chapter:"+chapter.number,chapter.title+"\n"+chapter.body);
       this.db.prepare("DELETE FROM drafts WHERE id=?").run(id);
+      if(jobId)this.setJobStatus(jobId,"committed");
       this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");
     }catch(e){this.db.exec("ROLLBACK");throw e;}
   }

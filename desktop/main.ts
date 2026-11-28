@@ -1,5 +1,6 @@
 import {app,BrowserWindow,ipcMain,shell,safeStorage,dialog} from "electron";
-import {join,dirname} from "node:path";
+import {join,dirname,basename} from "node:path";
+import {validBranchName} from "../src/branch-name.js";
 import {fileURLToPath} from "node:url";
 import {existsSync,mkdirSync,readFileSync,writeFileSync,renameSync,rmSync,readdirSync,statSync} from "node:fs";
 import {randomUUID} from "node:crypto";
@@ -45,7 +46,7 @@ function provider(model:string):ModelProvider{
 }
 function validateModel(model:unknown){return requireString(model,200);}
 function projectConfig(){const s=store.getSetting("project-config");return s?parseProjectConfig(JSON.parse(s)):defaultConfig;}
-function branchPath(name:string){if(!/^[\\p{L}\\p{N}_-]{1,40}$/u.test(name))throw new Error("Invalid branch name");return name==="main"?join(root,"novel.sqlite"):join(root,"branches",name+".sqlite");}
+function branchPath(name:string){if(!validBranchName(name))throw new Error("Invalid branch name");return name==="main"?join(root,"novel.sqlite"):join(root,"branches",name+".sqlite");}
 function branchList(){return ["main",...readdirSync(join(root,"branches")).filter(n=>n.endsWith(".sqlite")).map(n=>n.slice(0,-7))];}
 function openBranch(name:string){const next=new NovelStore(branchPath(name));store?.close();store=next;branch=name;const saved=store.getSetting("skill-modules");modules=saved?JSON.parse(saved):baseline;}
 function progress(s:string){stage=s;if(!win.isDestroyed())win.webContents.send("novel:stage",s);}
@@ -92,7 +93,7 @@ if(instance)app.whenReady().then(()=>{
  handler("novel:usage",()=>shell.openExternal("https://chatgpt.com/settings/usage"));
  handler("novel:config",a=>{if(store.loadDraft("current"))throw new Error("Finish current draft first");store.setSetting("project-config",JSON.stringify(parseProjectConfig(a)));return true;});
  handler("novel:branch",a=>{const name=requireString(a.name,40);if(a.fork===true){const path=branchPath(name);if(existsSync(path))throw new Error("Branch already exists");try{store.fork(path,a.through);}catch(e){rmSync(path,{force:true});throw e;}}else if(!branchList().includes(name))throw new Error("Unknown branch");openBranch(name);return true;});
- handler("novel:importDocuments",async()=>{const r=await dialog.showOpenDialog(win,{properties:["openFile","multiSelections"],filters:[{name:"Text",extensions:["md","txt"]}]});if(r.canceled)return 0;let count=0;for(const path of r.filePaths){if(statSync(path).size>1000000)throw new Error("Document too large");const title=path.split(/[\\\\/]/).pop()??"导入资料";store.putDocument("import-"+randomUUID(),title,readFileSync(path,"utf8"));count++;}return count;});
+ handler("novel:importDocuments",async()=>{const r=await dialog.showOpenDialog(win,{properties:["openFile","multiSelections"],filters:[{name:"Text",extensions:["md","txt"]}]});if(r.canceled)return 0;let count=0;for(const path of r.filePaths){if(statSync(path).size>1000000)throw new Error("Document too large");const title=basename(path);store.putDocument("import-"+randomUUID(),title,readFileSync(path,"utf8"));count++;}return count;});
  ipcMain.handle("novel:cancel",e=>{if(e.sender!==win.webContents||e.senderFrame!==win.webContents.mainFrame)throw new Error("Unauthorized IPC");controller?.abort();return true;});
  handler("novel:document",a=>{store.putDocument(requireString(a.id,200),requireString(a.title,500),requireString(a.body),a.required===true);return true;});
  handler("novel:skill",async a=>{
@@ -122,12 +123,16 @@ if(instance)app.whenReady().then(()=>{
   if(!id||!job||!["running","failed","pending"].includes(job.status))throw new Error("No resumable task");
   const input=job.input as TaskInput;if(input.accountId&&input.accountId!==accountId())throw new Error("Reconnect the original account to resume");return runTask(store,id,provider(validateModel(input.model)),progress);
  });
- handler("novel:discard",()=>{const id=store.getSetting("current-job");if(id)store.setJobStatus(id,"discarded");store.discardDraft("current");return true;});
+ handler("novel:discard",()=>{const id=store.getSetting("current-job");store.discardDraft("current",id);return true;});
  handler("novel:prepare",async a=>{
   const old=store.loadDraft("current");if(!old)throw new Error("No draft");if(old.expectedRevision!==store.revision())throw new Error("Draft is stale");
   const chapter={...old.chapter,body:requireString(a.body),title:requireString(a.title,500)};
-  const c=await prepareCandidate(provider(validateModel(a.model)),chapter,old.expectedRevision,compileContext(store.context(requireString(a.query,2000),projectConfig().recentChapters),projectConfig().contextBudget).text);
-  store.saveDraft("current",c);return {candidate:c,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars)};
+  const p=provider(validateModel(a.model)),compiled=compileContext(store.context(requireString(a.query,2000),projectConfig().recentChapters),projectConfig().contextBudget);
+  progress("review");
+  const review=await p.generate({instructions:"审稿，按本章事实、因果、空间和中文语言质量指出具体问题。不重写正文。",context:JSON.stringify({references:compiled.text,chapter})});
+  progress("extract");
+  const c={...await prepareCandidate(p,chapter,old.expectedRevision,compiled.text),review,included:compiled.included};
+  store.saveDraft("current",c);return {candidate:c,review,included:compiled.included,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars)};
  });
  handler("novel:revise",async a=>{
  const old=store.loadDraft("current");if(!old||old.expectedRevision!==store.revision())throw new Error("No current draft or draft is stale");
@@ -138,7 +143,7 @@ if(instance)app.whenReady().then(()=>{
  progress("review");
  const review=await p.generate({instructions:"审稿，检查修改是否引入新的逻辑、设定、动作空间或文风问题。只列出具体问题。",context:JSON.stringify({context,body:revised})});
  progress("extract");
- const c=await prepareCandidate(p,{...old.chapter,title,body:revised},old.expectedRevision,context);
+ const c={...await prepareCandidate(p,{...old.chapter,title,body:revised},old.expectedRevision,context),review};
  store.saveDraft("current",c);return {candidate:c,review,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars)};
  });
  handler("novel:events",a=>{
@@ -155,7 +160,7 @@ if(instance)app.whenReady().then(()=>{
  handler("novel:commit",a=>{
   const c=store.loadDraft("current");if(!c||a.approved!==true||requireString(a.body)!==c.chapter.body||requireString(a.title,500)!==c.chapter.title)throw new Error("Confirm the exact audited draft");
   if(auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars).some(f=>f.severity==="error"))throw new Error("Draft has blocking findings");
-  store.commit("current",true);const id=store.getSetting("current-job");if(id)store.setJobStatus(id,"committed");return store.chapters();
+  store.commit("current",true,store.getSetting("current-job"));return store.chapters();
  });
  handler("novel:export",async()=>{const r=await dialog.showSaveDialog(win,{defaultPath:"novel.md",filters:[{name:"Markdown",extensions:["md"]}]});if(r.canceled||!r.filePath)return false;writeFileSync(r.filePath,store.chapters().map(c=>"# "+c.title+"\n\n"+c.body).join("\n\n"),"utf8");return true;});
  win.loadFile(join(dir,"index.html"));

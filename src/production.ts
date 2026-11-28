@@ -28,8 +28,9 @@ export async function runTask(store:NovelStore,id:string,provider:ModelProvider,
  try{
    const graph=makeChapterPipeline(provider,store.events(),input.modules,{read:name=>{onStage?.(name);return store.job(id)?.stages[name];},write:(name,value)=>store.stage(id,name,value)},input.config);
    const result=await graph.invoke({records:input.records,budget:input.config.contextBudget,scene:input.scene,goal:input.goal,chapter:{number:input.number,title:input.title,body:""},revision:input.revision});
-   store.saveDraft("current",result.candidate);
+   const candidate={...result.candidate,review:result.review,included:result.included};
+   store.saveDraft("current",candidate);
    store.setJobStatus(id,"awaiting_approval");
-   return {candidate:result.candidate,review:result.review,included:result.included,findings:result.findings};
+   return {candidate,review:result.review,included:result.included,findings:result.findings};
  }catch(e){store.setJobStatus(id,"failed");throw e;}
 }
