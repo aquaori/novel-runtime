@@ -1,12 +1,13 @@
 import {Annotation, StateGraph, START, END} from "@langchain/langgraph";
 import {compileContext,type ContextRecord} from "./context.js";
 import type {ModelProvider} from "./provider.js";
-import type {NarrativeEvent} from "./narrative.js";
+import {eventKinds,type EventKind,type NarrativeEvent} from "./narrative.js";
 import {baseline,routeSkills,type Scene,type SkillModule} from "./skills.js";
 import {auditCandidate,type Finding} from "./audit.js";
 import type {Candidate,Chapter} from "./store.js";
 import {randomUUID} from "node:crypto";
 import {modulesForChapter} from "./skill-import.js";
+import {defaultConfig,type ProjectConfig} from "./project-config.js";
 const S=Annotation.Root({
  records:Annotation<ContextRecord[]>(), budget:Annotation<number>(), scene:Annotation<Scene>(),
  goal:Annotation<string>(), chapter:Annotation<Chapter>(), revision:Annotation<number>(),
@@ -26,18 +27,20 @@ function unpackEvents(text:string,chapter:Chapter):NarrativeEvent[]{
   for(const k of ["entityId","field","value","quote"])if(typeof e[k]!=="string"||!String(e[k]).trim())throw new Error("Invalid event field "+k);
   const quote=String(e.quote);
   if(!chapter.body.includes(quote))throw new Error("Event quote absent from chapter");
-  return {id:randomUUID(),chapter:chapter.number,entityId:String(e.entityId),field:String(e.field),value:String(e.value),source:{chapterId:String(chapter.number),quote},status:"draft"};
+  if(e.kind!==undefined&&!eventKinds.includes(e.kind as EventKind))throw new Error("Invalid event kind");
+  if(e.previousValue!==undefined&&typeof e.previousValue!=="string")throw new Error("Invalid previous state");
+  return {id:randomUUID(),chapter:chapter.number,entityId:String(e.entityId),field:String(e.field),value:String(e.value),kind:(e.kind??"state") as EventKind,previousValue:e.previousValue as string|undefined,source:{chapterId:String(chapter.number),quote},status:"draft"};
  });
 }
 export async function prepareCandidate(provider:ModelProvider,chapter:Chapter,revision:number,context:string):Promise<Candidate>{
- const raw=await provider.generate({instructions:"提取本章实际发生的客观状态变化。仅输出 JSON 数组，每项含 entityId、field、value、quote 四个字符串，quote 必须原文逐字引用。不得把推测当事实。无变化返回 []。",context:JSON.stringify({references:context,chapter})});
+ const raw=await provider.generate({instructions:"提取本章实际发生的状态变化，严格区分事实与角色认知。仅输出 JSON 数组，每项含 entityId、field、value、quote 四个字符串及 kind（state、belief、foreshadowing、commitment、resource）。field 不含冒号；quote 必须原文逐字引用。若确定前值可提供 previousValue，否则省略。伏笔回收时沿用既有实体和字段、value 为 resolved。不得把角色推测当事实。无变化返回 []。",context:JSON.stringify({references:context,chapter})});
  return {chapter,events:unpackEvents(raw,chapter),expectedRevision:revision};
 }
 export interface StageJournal {
  read(name:string):unknown;
  write(name:string,value:unknown):void;
 }
-export function makeChapterPipeline(provider:ModelProvider,history:readonly NarrativeEvent[],modules=baseline,journal?:StageJournal){
+export function makeChapterPipeline(provider:ModelProvider,history:readonly NarrativeEvent[],modules=baseline,journal?:StageJournal,config:ProjectConfig=defaultConfig){
  async function once<T>(name:string,work:()=>Promise<T>|T):Promise<T>{
    const previous=journal?.read(name);
    if(previous!==undefined)return previous as T;
@@ -48,6 +51,6 @@ export function makeChapterPipeline(provider:ModelProvider,history:readonly Narr
  .addNode("planChapter",s=>once("plan",async()=>({plan:await provider.generate({instructions:"根据正式资料和本章目标拟定简明细纲，不擅改主线。项目目标优先于 Skill 默认值。"+ruleText(modules,"plan",s.scene,s.chapter.number),context:JSON.stringify({references:s.context,goal:s.goal})})})))
  .addNode("writeChapter",s=>once("write",async()=>({chapter:{...s.chapter,body:await provider.generate({instructions:"直接写中文小说正文，保留自然表达与想象力，遵守已确认事实，避免过度结构化。只输出正文。"+ruleText(modules,"write",s.scene,s.chapter.number),context:JSON.stringify({references:s.context,goal:s.goal,plan:s.plan})})}})))
  .addNode("reviewChapter",s=>once("review",async()=>({review:await provider.generate({instructions:"审稿，指出具体问题及原文证据，不重写正文。关注必要因果、人物知识边界和动作清晰度。"+ruleText(modules,"audit",s.scene,s.chapter.number),context:JSON.stringify({references:s.context,goal:s.goal,body:s.chapter.body})})})))
- .addNode("extractEvents",s=>once("extract",async()=>{const candidate=await prepareCandidate(provider,s.chapter,s.revision,s.context);return {candidate,findings:auditCandidate(candidate,history)};}))
+ .addNode("extractEvents",s=>once("extract",async()=>{const candidate=await prepareCandidate(provider,s.chapter,s.revision,s.context);return {candidate,findings:auditCandidate(candidate,history,config.minChars,config.maxChars)};}))
  .addEdge(START,"compileContext").addEdge("compileContext","planChapter").addEdge("planChapter","writeChapter").addEdge("writeChapter","reviewChapter").addEdge("reviewChapter","extractEvents").addEdge("extractEvents",END).compile();
 }

@@ -1,5 +1,5 @@
 import type {Candidate} from "./store.js";
-import type {NarrativeEvent} from "./narrative.js";
+import {projectNarrative,type NarrativeEvent} from "./narrative.js";
 export interface Finding {code:string; severity:"error"|"warning"; message:string;}
 export function auditCandidate(candidate:Candidate,history:readonly NarrativeEvent[],min=1500,max=2500):Finding[]{
  const out:Finding[]=[];
@@ -14,5 +14,7 @@ export function auditCandidate(candidate:Candidate,history:readonly NarrativeEve
      out.push({code:"invalid-evidence",severity:"error",message:e.id});
    }
  }
+ try {projectNarrative([...history,...events.map(e=>({...e,status:"canonical" as const}))]);}
+ catch(e){out.push({code:"state-conflict",severity:"error",message:e instanceof Error?e.message:"State conflict"});}
  return out;
 }

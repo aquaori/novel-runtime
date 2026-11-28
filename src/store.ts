@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
-import { projectNarrative, type NarrativeEvent } from "./narrative.js";
+import { projectNarrative, eventKey, type NarrativeEvent } from "./narrative.js";
 import type { ContextRecord } from "./context.js";
 
 export interface Chapter { number: number; title: string; body: string; }
@@ -86,7 +86,36 @@ export class NovelStore {
       const id="chapter:"+c.number,score=(hits.get(id)??0)+tokens.filter(t=>c.body.includes(t)).length;
       if(recentIds.has(c.number)||score) selected.set(id,{id,source:id,text:c.title+"\n"+c.body,required:recentIds.has(c.number),score});
     }
+    // Current state has provenance, not merely a detached generated summary.
+    const latest=new Map<string,NarrativeEvent>();
+    for(const e of this.events())latest.set(JSON.stringify([e.entityId,eventKey(e)]),e);
+    for(const e of latest.values()){
+      const text=JSON.stringify({entity:e.entityId,kind:e.kind??"state",field:e.field,value:e.value,quote:e.source.quote});
+      const matches=tokens.filter(t=>text.includes(t)).length;
+      const active=e.kind==="foreshadowing"&&e.value!=="resolved";
+      if(matches||active||recentIds.has(e.chapter)){
+        const id="state:"+e.id;
+        selected.set(id,{id,source:"chapter:"+e.chapter,text,required:false,score:20+matches*5+(active?5:0)});
+      }
+    }
     return [...selected.values()];
+  }
+  // Fork from an approved chapter. Current reference documents are copied
+  // intentionally; the author must review any references describing later canon.
+  fork(targetPath:string,through:number){
+    const chapters=this.chapters(),events=this.events();
+    if(!Number.isSafeInteger(through)||through<0||through>chapters.length)throw new Error("Invalid fork chapter");
+    const target=new NovelStore(targetPath);
+    try{
+      if(target.chapters().length||target.documents().length||target.revision()!==0)throw new Error("Fork target not empty");
+      for(const doc of this.documents())target.putDocument(doc.id,doc.title,doc.body,doc.required);
+      for(const key of ["skill-modules","project-config"]){const value=this.getSetting(key);if(value!==undefined)target.setSetting(key,value);}
+      for(const chapter of chapters.filter(c=>c.number<=through)){
+        target.saveDraft("fork",{chapter,events:events.filter(e=>e.chapter===chapter.number).map(e=>({...e,status:"draft"})),expectedRevision:target.revision()});
+        target.commit("fork",true);
+      }
+      target.setSetting("forked-at",String(through));
+    }finally{target.close();}
   }
   saveDraft(id:string,candidate:Candidate){if(!id)throw new Error("Missing draft ID");this.db.prepare("INSERT INTO drafts VALUES(?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload").run(id,JSON.stringify(candidate));}
   loadDraft(id:string):Candidate|undefined{const r=this.db.prepare("SELECT payload FROM drafts WHERE id=?").get(id);return r?JSON.parse(String(r.payload)):undefined;}

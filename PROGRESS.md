@@ -1,5 +1,4 @@
 # Progress
 
-Verified CI: c5b5d0e (run 46177322054) and e7f7b07 (run 46177602938) passed, including the desktop build on the latter.
-Added import of user's unpacked novel-writing Skill, routing of actual execution-layer text, SQLite job journal, stage-level resume, persisted review/context metadata, knowledge editing and draft discard. New CI pending.
-Remaining: verify desktop launch, real authorized SIWC and model quality, full module routing and deep-read UI, bounded revision workflow, explicit character beliefs/foreshadowing/branching, package and E2E, broader evaluation. Persistent stage journal is not native LangGraph checkpoint persistence.
+Verified CI runs 46177322054, 46177602938, 46177840469 (all passed). Desktop assets build and stage-level resume tests passed. Added typed narrative categories, prior-state preconditions, provenance-bearing state retrieval, branch-prefix replay, and configurable book parameters. Current commit awaiting CI.
+Remaining: desktop project/branch UI and configurable bounds, targeted revision and manual import, secure multi-account revocation/selection, real SIWC login and live literary benchmarks, packaged app and E2E. Skill router imports major execution modules; advanced scene routes and reference library are not complete.

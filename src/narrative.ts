@@ -1,4 +1,8 @@
+export type EventKind="state"|"belief"|"foreshadowing"|"commitment"|"resource";
+export const eventKinds:EventKind[]=["state","belief","foreshadowing","commitment","resource"];
 export interface NarrativeEvent {
+  kind?: EventKind;
+  previousValue?: string;
   id: string;
   chapter: number;
   entityId: string;
@@ -16,7 +20,16 @@ export function projectNarrative(events: readonly NarrativeEvent[], throughChapt
     seen.add(e.id); previous=e.chapter;
     if (e.status !== "canonical" || e.chapter > throughChapter) continue;
     const entity = state.get(e.entityId) ?? new Map<string,string>();
-    entity.set(e.field,e.value); state.set(e.entityId,entity);
+    const key=eventKey(e);
+    if(e.previousValue!==undefined&&entity.get(key)!==e.previousValue)throw new Error("State precondition failed: "+e.id);
+    entity.set(key,e.value); state.set(e.entityId,entity);
   }
   return state;
+}
+
+// Beliefs and objective facts never overwrite each other.
+export function eventKey(e:NarrativeEvent):string{
+ const kind=e.kind??"state";
+ if(!eventKinds.includes(kind)||!e.field.trim()||e.field.includes(":"))throw new Error("Invalid event kind or field");
+ return kind==="state"?e.field:kind+":"+e.field;
 }
