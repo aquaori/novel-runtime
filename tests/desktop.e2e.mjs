@@ -49,3 +49,68 @@ test("desktop isolates books and restores autosaved working copies", {timeout:12
  await page.waitForFunction(()=>document.querySelector(".editor")?.value==="另一本小说的稿件。");
  }finally{if(app)await app.close().catch(()=>{});await rm(dir,{recursive:true,force:true});}
 });
+
+test("0.5 workbench: rich draft, visual events, Copilot, outline and grounded historical editing",{timeout:180000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),"novel-studio-e2e-"));let app;
+ try{
+ const launch=()=>_electron.launch({executablePath,args:[".","--demo"],env:{...process.env,NOVEL_RUNTIME_TEST_DIR:dir},timeout:30000});
+ app=await launch();let page=await app.firstWindow();page.on("dialog",d=>d.accept());page.on("pageerror",e=>console.error("renderer:",e.message));
+ await page.getByText("Demo · 无网络",{exact:true}).waitFor();
+ await page.locator(".editor").fill("她推开门。");
+ await page.getByRole("button",{name:"富文本编辑",exact:true}).click();
+ const rich=page.getByRole("dialog",{name:"富文本编辑"});
+ await rich.locator(".richProse").fill("她推开门。灯还亮着。");
+ await rich.getByRole("button",{name:"检查 Markdown 差异"}).click();
+ await rich.getByRole("button",{name:"应用到工作副本"}).click();
+ await page.waitForFunction(()=>document.querySelector(".editor")?.value?.includes("灯还亮着"));
+ await page.getByRole("button",{name:"手动稿件验收"}).click();
+ await page.getByRole("button",{name:"编辑状态变更"}).click();
+ await page.getByRole("button",{name:"新增状态提议"}).click();
+ const event=page.locator(".eventForm");
+ await event.getByLabel("实体",{exact:true}).fill("她");
+ await event.getByLabel("字段",{exact:true}).fill("位置");
+ await event.getByLabel("新状态",{exact:true}).fill("家");
+ await event.getByLabel("原文证据",{exact:true}).fill("推开门");
+ await event.getByRole("button",{name:"校验并保存"}).click();
+ await page.getByRole("button",{name:"确认并提交"}).click();
+ await page.getByRole("button",{name:"第1章",exact:true}).waitFor();
+ await page.getByText("知识库录入",{exact:true}).click();
+ await page.getByPlaceholder("粘贴设定、人物、伏笔等").fill("这座房子有一盏灯。");
+ await page.getByRole("button",{name:"保存知识",exact:true}).click();
+ await page.getByRole("button",{name:"世界观 · canonical",exact:true}).waitFor();
+ await page.getByRole("button",{name:"创作工作台",exact:true}).click();
+ const studio=page.getByRole("dialog",{name:"创作工作台"});
+ await studio.getByLabel("作者协作消息").fill("讨论小说");
+ await studio.getByRole("button",{name:"发送给 Copilot"}).click();
+ await studio.getByText("这是离线演示。正式模式可读取当前工程并提议修改。",{exact:true}).waitFor();
+ await studio.getByLabel("世界观 · canonical").check();
+ await studio.getByRole("button",{name:"整理选中资料"}).click();
+ await studio.getByText("演示提案",{exact:true}).waitFor();
+ await studio.getByRole("button",{name:"批准",exact:true}).click();
+ await studio.getByText("暂无提案。",{exact:true}).waitFor();
+ await studio.getByRole("button",{name:"大纲规划",exact:true}).click();
+ await studio.getByRole("button",{name:"创建全书规划"}).click();
+ await studio.getByLabel("标题",{exact:true}).fill("全书主线");
+ await studio.getByLabel("剧情目标",{exact:true}).fill("调查灯的秘密");
+ await studio.getByRole("button",{name:"确认大纲"}).click();
+ await studio.getByRole("button",{name:/全书主线/}).waitFor();
+ await studio.getByRole("button",{name:"叙事图谱",exact:true}).click();
+ await studio.getByRole("button",{name:"新增时间点"}).click();
+ await studio.getByLabel("名称",{exact:true}).fill("开门");
+ await studio.getByLabel("逐字原文证据",{exact:true}).fill("推开门");
+ await studio.getByRole("button",{name:"验证并保存叙事图谱"}).click();
+ await studio.getByRole("button",{name:/开门/}).waitFor();
+ await studio.getByRole("button",{name:"历史修订",exact:true}).click();
+ await studio.getByRole("button",{name:"打开章节"}).click();
+ await studio.locator(".historyEditor").fill("她推开门。灯还亮着。屋里很安静。");
+ await studio.getByRole("button",{name:"保留既有状态校验"}).click();
+ await studio.getByRole("button",{name:"提交历史修订"}).click();
+ await studio.getByRole("button",{name:"打开章节"}).click();
+ await studio.locator(".historyEditor").waitFor();
+ await page.waitForFunction(()=>document.querySelector(".historyEditor")?.value?.includes("屋里很安静"));
+ await studio.getByRole("button",{name:/使用 .* 稿件（重新校验）/}).waitFor();
+ await studio.getByRole("button",{name:"返回正文"}).click();
+ await page.getByRole("button",{name:"第1章",exact:true}).click();
+ await page.locator(".prose").getByText("她推开门。灯还亮着。屋里很安静。",{exact:true}).waitFor();
+ }finally{if(app)await app.close().catch(()=>{});await rm(dir,{recursive:true,force:true});}
+});
