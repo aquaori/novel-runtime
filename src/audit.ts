@@ -1,7 +1,8 @@
 import type {Candidate} from "./store.js";
 import {projectNarrative,type NarrativeEvent} from "./narrative.js";
+import {checkConstraints,type Constraint} from "./constraints.js";
 export interface Finding {code:string; severity:"error"|"warning"; message:string;}
-export function auditCandidate(candidate:Candidate,history:readonly NarrativeEvent[],min=1500,max=2500):Finding[]{
+export function auditCandidate(candidate:Candidate,history:readonly NarrativeEvent[],min=1500,max=2500,rules:readonly Constraint[]=[]):Finding[]{
  const out:Finding[]=[];
  const {chapter,events}=candidate;
  const n=(chapter.body.match(/\p{Script=Han}/gu)??[]).length;
@@ -14,7 +15,7 @@ export function auditCandidate(candidate:Candidate,history:readonly NarrativeEve
      out.push({code:"invalid-evidence",severity:"error",message:e.id});
    }
  }
- try {projectNarrative([...history,...events.map(e=>({...e,status:"canonical" as const}))]);}
+ try {projectNarrative([...history,...events.map(e=>({...e,status:"canonical" as const}))]);for(const v of checkConstraints(history,events,rules))out.push({code:"rule:"+v.ruleId,severity:"error",message:v.message});}
  catch(e){out.push({code:"state-conflict",severity:"error",message:e instanceof Error?e.message:"State conflict"});}
  return out;
 }

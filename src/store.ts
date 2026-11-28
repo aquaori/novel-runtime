@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { projectNarrative, eventKey, type NarrativeEvent } from "./narrative.js";
 import type { ContextRecord } from "./context.js";
 import {rankRecords,expandQuery,validateEntities,type EntityLink} from "./retrieval.js";
+import {checkConstraints,validateConstraints,type Constraint} from "./constraints.js";
 
 export interface Chapter { number: number; title: string; body: string; }
 export interface Candidate { chapter: Chapter; events: NarrativeEvent[]; expectedRevision: number; review?:string; included?:string[]; }
@@ -20,7 +21,12 @@ export class NovelStore {
       CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, input TEXT NOT NULL, status TEXT NOT NULL, stages TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY,value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS latest_events (entity TEXT NOT NULL, field TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(entity,field));
+      CREATE INDEX IF NOT EXISTS events_chapter ON events(chapter);
     `);
+    if(this.getSetting("latest-events-v1")!=="ready"){
+      this.db.exec("BEGIN IMMEDIATE");try{this.db.exec("DELETE FROM latest_events");for(const e of this.events())this.projectEvent(e);this.setSetting("latest-events-v1","ready");this.db.exec("COMMIT");}catch(e){this.db.exec("ROLLBACK");this.db.close();throw e;}
+    }
   }
   close(){this.db.close();}
   getSetting(key:string):string|undefined{const r=this.db.prepare("SELECT value FROM settings WHERE key=?").get(key);return r?String(r.value):undefined;}
@@ -55,7 +61,17 @@ export class NovelStore {
   revision(){return Number(this.db.prepare("SELECT revision FROM meta WHERE id=1").get()!.revision);}
   chapters(): Chapter[] {return this.db.prepare("SELECT number,title,body FROM chapters ORDER BY number").all().map(r=>({number:Number(r.number),title:String(r.title),body:String(r.body)}));}
   events(): NarrativeEvent[]{return this.db.prepare("SELECT payload FROM events ORDER BY chapter,rowid").all().map(r=>JSON.parse(String(r.payload)));}
-  state(chapter=Infinity){return projectNarrative(this.events(),chapter);}
+  private projectEvent(e:NarrativeEvent){this.db.prepare("INSERT INTO latest_events VALUES(?,?,?) ON CONFLICT(entity,field) DO UPDATE SET payload=excluded.payload").run(e.entityId,eventKey(e),JSON.stringify(e));}
+  latestEvents():NarrativeEvent[]{return this.db.prepare("SELECT payload FROM latest_events ORDER BY entity,field").all().map(r=>JSON.parse(String(r.payload)));}
+  state(chapter=Infinity){
+    if(chapter!==Infinity)return projectNarrative(this.events(),chapter);
+    const state=new Map<string,Map<string,string>>();
+    for(const e of this.latestEvents()){const entity=state.get(e.entityId)??new Map<string,string>();entity.set(eventKey(e),e.value);state.set(e.entityId,entity);}
+    return state;
+  }
+  constraints():Constraint[]{const s=this.getSetting("constraints");return s?validateConstraints(JSON.parse(s)):[];}
+  setConstraints(raw:unknown){const rules=validateConstraints(raw);this.db.exec("BEGIN IMMEDIATE");try{this.setSetting("constraints",JSON.stringify(rules));this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");}catch(e){this.db.exec("ROLLBACK");throw e;}}
+
   putDocument(id:string,title:string,body:string,required=false){
     if(!id || (id.startsWith("chapter:") || id.startsWith("state:") || id==="runtime-project-config") || !title || !body.trim()) throw new Error("Invalid document");
     this.db.exec("BEGIN IMMEDIATE");
@@ -96,7 +112,7 @@ export class NovelStore {
     }
     // Current state has provenance, not merely a detached generated summary.
     const latest=new Map<string,NarrativeEvent>();
-    for(const e of this.events())latest.set(JSON.stringify([e.entityId,eventKey(e)]),e);
+    for(const e of this.latestEvents())latest.set(JSON.stringify([e.entityId,eventKey(e)]),e);
     for(const e of latest.values()){
       const text=JSON.stringify({entity:e.entityId,kind:e.kind??"state",field:e.field,value:e.value,quote:e.source.quote});
       const matches=tokens.filter(t=>text.includes(t)).length;
@@ -117,11 +133,12 @@ export class NovelStore {
     try{
       if(target.chapters().length||target.documents().length||target.revision()!==0)throw new Error("Fork target not empty");
       for(const doc of this.documents())target.putDocument(doc.id,doc.title,doc.body,doc.required);
-      for(const key of ["skill-modules","skill-root","project-config","entities","constraints","volumes"]){const value=this.getSetting(key);if(value!==undefined)target.setSetting(key,value);}
+      for(const key of ["skill-modules","skill-root","project-config","entities","volumes"]){const value=this.getSetting(key);if(value!==undefined)target.setSetting(key,value);}
       for(const chapter of chapters.filter(c=>c.number<=through)){
         target.saveDraft("fork",{chapter,events:events.filter(e=>e.chapter===chapter.number).map(e=>({...e,status:"draft"})),expectedRevision:target.revision()});
         target.commit("fork",true);
       }
+      const constraints=this.getSetting("constraints");if(constraints!==undefined)target.setSetting("constraints",constraints);
       target.setSetting("forked-at",String(through));
     }finally{target.close();}
   }
@@ -140,9 +157,10 @@ export class NovelStore {
         if(e.status!=="draft"||e.chapter!==chapter.number||e.source.chapterId!==String(chapter.number)||!e.source.quote||!chapter.body.includes(e.source.quote))throw new Error("Unverified event evidence");
         return {...e,status:"canonical" as const};
       });
-      projectNarrative([...this.events(),...accepted]);
+      const history=this.events();projectNarrative([...history,...accepted]);
+      const violations=checkConstraints(history,accepted,this.constraints());if(violations.length)throw Error(violations.map(v=>v.message).join("; "));
       this.db.prepare("INSERT INTO chapters VALUES(?,?,?,?)").run(chapter.number,chapter.title,chapter.body,createHash("sha256").update(chapter.body).digest("hex"));
-      for(const e of accepted)this.db.prepare("INSERT INTO events VALUES(?,?,?)").run(e.id,e.chapter,JSON.stringify(e));
+      for(const e of accepted){this.db.prepare("INSERT INTO events VALUES(?,?,?)").run(e.id,e.chapter,JSON.stringify(e));this.projectEvent(e);}
       this.index("chapter:"+chapter.number,chapter.title+"\n"+chapter.body);
       this.db.prepare("DELETE FROM drafts WHERE id=?").run(id);
       if(jobId)this.setJobStatus(jobId,"committed");

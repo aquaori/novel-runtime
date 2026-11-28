@@ -7,6 +7,7 @@ import {auditCandidate,type Finding} from "./audit.js";
 import type {Candidate,Chapter} from "./store.js";
 import {randomUUID} from "node:crypto";
 import {modulesForChapter} from "./skill-import.js";
+import type {Constraint} from "./constraints.js";
 import {defaultConfig,type ProjectConfig} from "./project-config.js";
 const S=Annotation.Root({
  records:Annotation<ContextRecord[]>(), budget:Annotation<number>(), scene:Annotation<Scene>(),
@@ -42,7 +43,7 @@ export interface StageJournal {
  read(name:string):unknown;
  write(name:string,value:unknown):void;
 }
-export function makeChapterPipeline(provider:ModelProvider,history:readonly NarrativeEvent[],modules=baseline,journal?:StageJournal,config:ProjectConfig=defaultConfig){
+export function makeChapterPipeline(provider:ModelProvider,history:readonly NarrativeEvent[],modules=baseline,journal?:StageJournal,config:ProjectConfig=defaultConfig,rules:readonly Constraint[]=[]){
  async function once<T>(name:string,work:()=>Promise<T>|T):Promise<T>{
    const previous=journal?.read(name);
    if(previous!==undefined)return previous as T;
@@ -53,6 +54,6 @@ export function makeChapterPipeline(provider:ModelProvider,history:readonly Narr
  .addNode("planChapter",s=>once("plan",async()=>({plan:await provider.generate({instructions:"根据正式资料和本章目标拟定简明细纲，不擅改主线。项目目标优先于 Skill 默认值。"+ruleText(modules,"plan",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal})})})))
  .addNode("writeChapter",s=>once("write",async()=>({chapter:{...s.chapter,body:await provider.generate({instructions:"直接写中文小说正文，保留自然表达与想象力，遵守已确认事实，避免过度结构化。只输出正文。"+ruleText(modules,"write",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal,plan:s.plan})})}})))
  .addNode("reviewChapter",s=>once("review",async()=>({review:await provider.generate({instructions:"审稿，指出具体问题及原文证据，不重写正文。关注必要因果、人物知识边界和动作清晰度。"+ruleText(modules,"audit",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal,body:s.chapter.body})})})))
- .addNode("extractEvents",s=>once("extract",async()=>{const candidate=await prepareCandidate(provider,s.chapter,s.revision,s.context);return {candidate,findings:auditCandidate(candidate,history,config.minChars,config.maxChars)};}))
+ .addNode("extractEvents",s=>once("extract",async()=>{const candidate=await prepareCandidate(provider,s.chapter,s.revision,s.context);return {candidate,findings:auditCandidate(candidate,history,config.minChars,config.maxChars,rules)};}))
  .addEdge(START,"compileContext").addEdge("compileContext","planChapter").addEdge("planChapter","writeChapter").addEdge("writeChapter","reviewChapter").addEdge("reviewChapter","extractEvents").addEdge("extractEvents",END).compile();
 }

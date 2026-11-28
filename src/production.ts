@@ -13,6 +13,7 @@ export function startTask(store:NovelStore,input:TaskInput,modules=baseline){
  const id=randomUUID(),raw=store.getSetting("project-config");
  const config=raw?parseProjectConfig(JSON.parse(raw)):defaultConfig;
  const records=store.context(input.query+" "+input.goal,config.recentChapters,true);
+ const rules=store.constraints();if(rules.length)records.push({id:"runtime-constraints",source:"author-constraints",text:JSON.stringify(rules),required:true,score:1001,layer:"rules"});
  records.push({id:"runtime-project-config",source:"project-config",text:JSON.stringify(config),required:true,score:1000});
  const frozen:FrozenTask={...input,goal:input.goal+"\n本章正文目标汉字数："+config.minChars+"–"+config.maxChars,revision:store.revision(),number:store.chapters().length+1,records,modules,config};
  store.beginJob(id,frozen);
@@ -26,7 +27,7 @@ export async function runTask(store:NovelStore,id:string,provider:ModelProvider,
  if(!["pending","running","failed"].includes(job.status))throw new Error("Task is not resumable");
  store.setJobStatus(id,"running");
  try{
-   const graph=makeChapterPipeline(provider,store.events(),input.modules,{read:name=>{onStage?.(name);return store.job(id)?.stages[name];},write:(name,value)=>store.stage(id,name,value)},input.config);
+   const graph=makeChapterPipeline(provider,store.events(),input.modules,{read:name=>{onStage?.(name);return store.job(id)?.stages[name];},write:(name,value)=>store.stage(id,name,value)},input.config,store.constraints());
    const result=await graph.invoke({records:input.records,budget:input.config.contextBudget,scene:input.scene,goal:input.goal,chapter:{number:input.number,title:input.title,body:""},revision:input.revision});
    const candidate={...result.candidate,review:result.review,included:result.included};
    store.saveDraft("current",candidate);
