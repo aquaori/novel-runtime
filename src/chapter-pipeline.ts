@@ -52,8 +52,8 @@ export function makeChapterPipeline(provider:ModelProvider,history:readonly Narr
  }
  return new StateGraph(S)
  .addNode("compileContext",s=>once("context",()=>{const c=compileContext(s.records,s.budget,config.tokenBudget);return {context:c.text,included:c.included,trace:c.trace,estimatedTokens:c.estimatedTokens};}))
- .addNode("planChapter",s=>once("plan",async()=>({plan:await provider.generate({instructions:"根据正式资料和本章目标拟定简明细纲，不擅改主线。项目目标优先于 Skill 默认值。"+ruleText(modules,"plan",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal})})})))
- .addNode("writeChapter",s=>once("write",async()=>({chapter:{...s.chapter,body:await provider.generate({instructions:"直接写中文小说正文，保留自然表达与想象力，遵守已确认事实，避免过度结构化。只输出正文。"+ruleText(modules,"write",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal,plan:s.plan})})}})))
+ .addNode("planChapter",s=>once("plan",async()=>({plan:await provider.generate({instructions:"根据正式资料和本章目标拟定简明细纲，区分已发生事实与未来计划，不擅改主线。项目目标优先于 Skill 默认值。"+ruleText(modules,"plan",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal})})})))
+ .addNode("writeChapter",s=>once("write",async()=>({chapter:{...s.chapter,body:await provider.generate({instructions:"直接写中文小说正文，保留自然表达与想象力，遵守已确认事实；标注未来规划的资料不代表已经发生的事实，不得让人物提前知晓；避免过度结构化。只输出正文。"+ruleText(modules,"write",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal,plan:s.plan})})}})))
  .addNode("reviewChapter",s=>once("review",async()=>{
  const review=await provider.generate({instructions:structuredReviewPrompt+ruleText(modules,"audit",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal,body:s.chapter.body})});
  return {review,report:parseReview(review,s.chapter.body)};

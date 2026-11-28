@@ -18,7 +18,7 @@ export function startTask(store:NovelStore,input:TaskInput,modules=baseline,sema
  const volumes=store.volumes();if(volumes.length){const volume=volumes.filter(v=>v.startChapter<=store.chapterCount()+1).at(-1);if(volume)records.push({id:"runtime-volume",source:"volume-plan",text:JSON.stringify(volume),required:true,score:1000,layer:"outline"});}
  const rules=store.constraints();if(rules.length)records.push({id:"runtime-constraints",source:"author-constraints",text:JSON.stringify(rules),required:true,score:1001,layer:"rules"});
  records.push({id:"runtime-project-config",source:"project-config",text:JSON.stringify(config),required:true,score:1000});
- const frozen:FrozenTask={...input,goal:input.goal+"\n本章正文目标汉字数："+config.minChars+"–"+config.maxChars,revision:store.revision(),number:store.chapters().length+1,records,modules,config};
+ const frozen:FrozenTask={...input,goal:input.goal+"\n本章正文目标汉字数："+config.minChars+"–"+config.maxChars,revision:store.revision(),number:store.chapterCount()+1,records,modules,config};
  store.beginJob(id,frozen);
  store.setSetting("current-job",id);
  return id;

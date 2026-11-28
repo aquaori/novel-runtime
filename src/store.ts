@@ -6,6 +6,7 @@ import {rankRecords,expandQuery,validateEntities,indexTerms,queryTerms,scoreChun
 import {checkConstraints,validateConstraints,type Constraint} from "./constraints.js";
 import {parseVolumes,type Volume} from "./library.js";
 import {cosine,unitVector,type EmbeddingProvider} from "./semantic.js";
+import {parseKnowledgeMeta,knowledgeAvailable,knowledgeLabel,type KnowledgeMeta} from "./knowledge.js";
 
 export interface WorkingCopy {number:number;title:string;body:string;revision:number;updatedAt:number;}
 export interface Chapter { number: number; title: string; body: string; }
@@ -33,6 +34,10 @@ export class NovelStore {
       CREATE VIRTUAL TABLE IF NOT EXISTS chunk_search USING fts5(terms);
       CREATE TABLE IF NOT EXISTS embeddings (chunk INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE, model TEXT NOT NULL, vector TEXT NOT NULL, PRIMARY KEY(chunk,model));
     `);
+    const columns=new Set(this.db.prepare("PRAGMA table_info(documents)").all().map(c=>String(c.name)));
+    if(!columns.has("status"))this.db.exec("ALTER TABLE documents ADD COLUMN status TEXT NOT NULL DEFAULT 'canonical'");
+    if(!columns.has("category"))this.db.exec("ALTER TABLE documents ADD COLUMN category TEXT NOT NULL DEFAULT 'notes'");
+    if(!columns.has("effective_chapter"))this.db.exec("ALTER TABLE documents ADD COLUMN effective_chapter INTEGER NOT NULL DEFAULT 0");
     if(this.getSetting("latest-events-v1")!=="ready"){
       this.db.exec("BEGIN IMMEDIATE");try{this.db.exec("DELETE FROM latest_events");for(const e of this.events())this.projectEvent(e);this.setSetting("latest-events-v1","ready");this.db.exec("COMMIT");}catch(e){this.db.exec("ROLLBACK");this.db.close();throw e;}
     }
@@ -48,8 +53,9 @@ export class NovelStore {
   close(){this.db.close();}
   chapterList(){return this.db.prepare("SELECT number,title,length(body) AS chars FROM chapters ORDER BY number").all().map(r=>({number:Number(r.number),title:String(r.title),chars:Number(r.chars)}));}
   chapter(number:number):Chapter|undefined{const r=this.db.prepare("SELECT number,title,body FROM chapters WHERE number=?").get(number);return r?{number:Number(r.number),title:String(r.title),body:String(r.body)}:undefined;}
-  documentList(){return this.db.prepare("SELECT id,title,required,length(body) AS chars FROM documents ORDER BY id").all().map(r=>({id:String(r.id),title:String(r.title),required:Boolean(r.required),chars:Number(r.chars)}));}
-  document(id:string){const r=this.db.prepare("SELECT * FROM documents WHERE id=?").get(id);return r?{id:String(r.id),title:String(r.title),body:String(r.body),required:Boolean(r.required)}:undefined;}
+  private documentMeta(r:Record<string,unknown>):KnowledgeMeta{return parseKnowledgeMeta({status:r.status,category:r.category,effectiveChapter:Number(r.effective_chapter)});}
+  documentList(){return this.db.prepare("SELECT id,title,required,status,category,effective_chapter,length(body) AS chars FROM documents ORDER BY id").all().map(r=>({id:String(r.id),title:String(r.title),required:Boolean(r.required),chars:Number(r.chars),...this.documentMeta(r)}));}
+  document(id:string){const r=this.db.prepare("SELECT * FROM documents WHERE id=?").get(id);return r?{id:String(r.id),title:String(r.title),body:String(r.body),required:Boolean(r.required),...this.documentMeta(r)}:undefined;}
   chapterCount(){return Number(this.db.prepare("SELECT COUNT(*) AS n FROM chapters").get()!.n);}
   volumes():Volume[]{const s=this.getSetting("volumes");return s?parseVolumes(JSON.parse(s)):[];}
   setVolumes(raw:unknown){const v=parseVolumes(raw);this.db.exec("BEGIN IMMEDIATE");try{this.setSetting("volumes",JSON.stringify(v));this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");}catch(e){this.db.exec("ROLLBACK");throw e;}}
@@ -95,7 +101,7 @@ export class NovelStore {
     job.stages[name]=result;
     this.db.prepare("UPDATE jobs SET stages=? WHERE id=?").run(JSON.stringify(job.stages),id);
   }
-  documents(){return this.db.prepare("SELECT * FROM documents ORDER BY id").all().map(d=>({id:String(d.id),title:String(d.title),body:String(d.body),required:Boolean(d.required)}));}
+  documents(){return this.db.prepare("SELECT * FROM documents ORDER BY id").all().map(d=>({id:String(d.id),title:String(d.title),body:String(d.body),required:Boolean(d.required),...this.documentMeta(d)}));}
   deleteDocument(id:string){
     this.db.exec("BEGIN IMMEDIATE");
     try{
@@ -122,11 +128,12 @@ export class NovelStore {
   constraints():Constraint[]{const s=this.getSetting("constraints");return s?validateConstraints(JSON.parse(s)):[];}
   setConstraints(raw:unknown){const rules=validateConstraints(raw);this.db.exec("BEGIN IMMEDIATE");try{this.setSetting("constraints",JSON.stringify(rules));this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");}catch(e){this.db.exec("ROLLBACK");throw e;}}
 
-  putDocument(id:string,title:string,body:string,required=false){
+  putDocument(id:string,title:string,body:string,required=false,meta?:KnowledgeMeta){
+    const m=parseKnowledgeMeta(meta);
     if(!id || (id.startsWith("chapter:") || id.startsWith("state:") || id.startsWith("runtime-") || id.startsWith("chunk:")) || !title || !body.trim()) throw new Error("Invalid document");
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.db.prepare("INSERT INTO documents VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,body=excluded.body,required=excluded.required").run(id,title,body,Number(required));
+      this.db.prepare("INSERT INTO documents(id,title,body,required,status,category,effective_chapter) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,body=excluded.body,required=excluded.required,status=excluded.status,category=excluded.category,effective_chapter=excluded.effective_chapter").run(id,title,body,Number(required),m.status,m.category,m.effectiveChapter);
       this.index(id,title+"\n"+body);
       this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");
     } catch(e){this.db.exec("ROLLBACK");throw e;}
@@ -160,18 +167,20 @@ export class NovelStore {
   async semanticContext(query:string,recent:number,provider:EmbeddingProvider,signal?:AbortSignal):Promise<ContextRecord[]>{
     if(!query.trim()||!this.embeddingStats(provider.model).indexed)return [];
     const [q]=await provider.embed([query],signal),vector=unitVector(q);
-    const max=this.chapterCount(),skip=new Set(this.db.prepare("SELECT id FROM documents WHERE required=1").all().map(x=>String(x.id)));
+    const max=this.chapterCount(),metadata=new Map(this.documentList().map(d=>[d.id,d])),skip=new Set([...metadata.values()].filter(d=>d.required||!knowledgeAvailable(d,max)).map(d=>d.id));
     const hits:{row:Record<string,unknown>;similarity:number}[]=[];
     for(const row of this.db.prepare("SELECT c.parent,c.start,c.end,c.text,e.vector FROM embeddings e JOIN chunks c ON c.id=e.chunk WHERE e.model=?").iterate(provider.model)){
       const parent=String(row.parent);if(skip.has(parent)||parent.startsWith("chapter:")&&Number(parent.slice(8))>max-recent)continue;
       const similarity=cosine(vector,JSON.parse(String(row.vector)));if(similarity>0.25)hits.push({row,similarity});
     }
-    return hits.sort((a,b)=>b.similarity-a.similarity).slice(0,30).map(({row,similarity})=>{const parent=String(row.parent),start=Number(row.start);return {id:"chunk:"+JSON.stringify([parent,start]),source:(parent.startsWith("chapter:")?parent:"document:"+parent)+"#"+start+"-"+row.end,text:String(row.text),required:false,score:similarity*15,layer:"history",reason:["local-semantic:"+similarity.toFixed(3)]};});
+    return hits.sort((a,b)=>b.similarity-a.similarity).slice(0,30).map(({row,similarity})=>{const parent=String(row.parent),start=Number(row.start);return {id:"chunk:"+JSON.stringify([parent,start]),source:(parent.startsWith("chapter:")?parent:"document:"+parent)+"#"+start+"-"+row.end,text:knowledgeLabel(metadata.get(parent)??{status:"canonical",category:"notes",effectiveChapter:0})+String(row.text),required:false,score:similarity*15,layer:metadata.get(parent)?.status==="planned"?"outline":"history",reason:["local-semantic:"+similarity.toFixed(3)]};});
   }
   private indexedContext(query:string,recent:number):ContextRecord[]{
     const entities=this.entities(),expanded=expandQuery(query,entities),terms=queryTerms(query,entities),out:ContextRecord[]=[],seen=new Set<string>(),recentIds=new Set<number>();
-    for(const row of this.db.prepare("SELECT id,title,body FROM documents WHERE required=1 ORDER BY id").all()){
-      const id=String(row.id);seen.add(id);out.push({id,source:"document:"+id,text:String(row.title)+"\n"+String(row.body),required:true,score:100,layer:"rules",reason:["author-required"]});
+    const chapter=this.chapterCount(),metadata=new Map(this.documentList().map(d=>[d.id,d]));
+    for(const row of this.db.prepare("SELECT * FROM documents WHERE required=1 ORDER BY id").all()){
+      const meta=this.documentMeta(row);if(!knowledgeAvailable(meta,chapter))continue;
+      const id=String(row.id);seen.add(id);out.push({id,source:"document:"+id,text:knowledgeLabel(meta)+String(row.title)+"\n"+String(row.body),required:true,score:100,layer:meta.status==="planned"?"outline":"rules",reason:["author-required"]});
     }
     const rows=this.db.prepare("SELECT number,title,body FROM chapters ORDER BY number DESC LIMIT ?").all(Math.max(1,Math.min(10,recent))).reverse();
     for(let i=0;i<rows.length;i++){const row=rows[i],number=Number(row.number),id="chapter:"+number;seen.add(id);recentIds.add(number);out.push({id,source:id,text:String(row.title)+"\n"+String(row.body),required:true,score:50-i,layer:"recent",reason:["recent-chapter"]});}
@@ -179,11 +188,11 @@ export class NovelStore {
       const q=terms.map(t=>'"'+t.replaceAll('"','""')+'"').join(" OR ");
       const matches=this.db.prepare("SELECT c.*,bm25(chunk_search) AS rank FROM chunk_search JOIN chunks c ON c.id=chunk_search.rowid WHERE chunk_search MATCH ? ORDER BY rank,c.id LIMIT 180").all(q);
       for(const row of matches){
-        const parent=String(row.parent);if(seen.has(parent))continue;
+        const parent=String(row.parent),meta=metadata.get(parent);if(seen.has(parent)||meta&&!knowledgeAvailable(meta,chapter))continue;
         const text=String(row.text),start=Number(row.start),end=Number(row.end),r=scoreChunk(text,query,entities);
         if(r.score<=0)continue;
         const source=(parent.startsWith("chapter:")?parent:"document:"+parent)+"#"+start+"-"+end;
-        out.push({id:"chunk:"+JSON.stringify([parent,start]),source,text,required:false,score:r.score+Math.min(5,Math.abs(Number(row.rank))),layer:"history",reason:["indexed-chunk",...r.reason]});
+        out.push({id:"chunk:"+JSON.stringify([parent,start]),source,text:meta?knowledgeLabel(meta)+text:text,required:false,score:r.score+Math.min(5,Math.abs(Number(row.rank))),layer:meta?.status==="planned"?"outline":"history",reason:["indexed-chunk",...r.reason]});
       }
     }
     for(const e of this.latestEvents()){
@@ -212,7 +221,8 @@ export class NovelStore {
     // Literal fallback also covers two-character Chinese names.
     const tokens=query.trim().split(/\s+/).filter(Boolean);
     for(const d of this.db.prepare("SELECT * FROM documents").all()){
-      const id=String(d.id), text=String(d.title)+"\n"+String(d.body);
+      const meta=this.documentMeta(d);if(!knowledgeAvailable(meta,this.chapterCount()))continue;
+      const id=String(d.id), text=knowledgeLabel(meta)+String(d.title)+"\n"+String(d.body);
       const score=(hits.get(id)??0)+tokens.filter(t=>text.includes(t)).length;
       if(enhanced||d.required || score) selected.set(id,{id,source:"document:"+id,text,required:Boolean(d.required),score,layer:d.required?"rules":"history"});
     }
@@ -244,7 +254,7 @@ export class NovelStore {
     const target=new NovelStore(targetPath);
     try{
       if(target.chapters().length||target.documents().length||target.revision()!==0)throw new Error("Fork target not empty");
-      for(const doc of this.documents())target.putDocument(doc.id,doc.title,doc.body,doc.required);
+      for(const doc of this.documents())if(doc.status!=="canonical"||doc.effectiveChapter<=through)target.putDocument(doc.id,doc.title,doc.body,doc.required,doc);
       for(const key of ["skill-modules","skill-root","project-config","entities","volumes"]){const value=this.getSetting(key);if(value!==undefined)target.setSetting(key,value);}
       for(const chapter of chapters.filter(c=>c.number<=through)){
         target.saveDraft("fork",{chapter,events:events.filter(e=>e.chapter===chapter.number).map(e=>({...e,status:"draft"})),expectedRevision:target.revision()});

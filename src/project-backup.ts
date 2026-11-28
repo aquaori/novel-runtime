@@ -4,7 +4,8 @@ import {eventKinds,projectNarrative,type NarrativeEvent} from "./narrative.js";
 import {validateEntities,type EntityLink} from "./retrieval.js";
 import {validateConstraints,type Constraint} from "./constraints.js";
 import {parseVolumes,type Volume} from "./library.js";
-type Document={id:string;title:string;body:string;required:boolean};
+import {parseKnowledgeMeta,type KnowledgeMeta} from "./knowledge.js";
+type Document={id:string;title:string;body:string;required:boolean}&KnowledgeMeta;
 export interface ProjectBackup {format:"novel-runtime/project-v1";config:ProjectConfig;chapters:Chapter[];events:NarrativeEvent[];documents:Document[];entities?:EntityLink[];constraints?:Constraint[];volumes?:Volume[];}
 export function exportProject(store:NovelStore):ProjectBackup{
  const raw=store.getSetting("project-config");
@@ -18,7 +19,7 @@ export function parseBackup(raw:unknown):ProjectBackup{
  const config=parseProjectConfig(r.config);
  const chapters=list(r.chapters,100000).map((x,i)=>{const c=record(x);if(c.number!==i+1)throw Error("Non-contiguous chapter numbers");return {number:i+1,title:str(c.title,500),body:str(c.body,1000000)};});
  const seen=new Set<string>();
- const documents=list(r.documents,100000).map(x=>{const d=record(x),id=str(d.id,200);if(seen.has(id)||id.startsWith("chapter:")||id.startsWith("state:")||id.startsWith("runtime-")||id.startsWith("chunk:")||typeof d.required!=="boolean")throw Error("Invalid document ID");seen.add(id);return {id,title:str(d.title,500),body:str(d.body,1000000),required:d.required};});
+ const documents=list(r.documents,100000).map(x=>{const d=record(x),id=str(d.id,200);if(seen.has(id)||id.startsWith("chapter:")||id.startsWith("state:")||id.startsWith("runtime-")||id.startsWith("chunk:")||typeof d.required!=="boolean")throw Error("Invalid document ID");seen.add(id);return {id,title:str(d.title,500),body:str(d.body,1000000),required:d.required,...parseKnowledgeMeta(d)};});
  const events=list(r.events,1000000).map(x=>{
   const e=record(x),source=record(e.source),chapter=Number(e.chapter);
   if(e.status!=="canonical"||!Number.isSafeInteger(chapter)||chapter<1||chapter>chapters.length||e.chapter!==chapter||source.chapterId!==String(chapter))throw Error("Invalid backup event");
@@ -35,7 +36,7 @@ export function restoreProject(store:NovelStore,raw:unknown){
  const p=parseBackup(raw);
  if(store.revision()!==0||store.chapters().length||store.documents().length||store.loadDraft("current"))throw Error("Restore requires an empty store");
  store.setSetting("project-config",JSON.stringify(p.config));
- for(const d of p.documents)store.putDocument(d.id,d.title,d.body,d.required);
+ for(const d of p.documents)store.putDocument(d.id,d.title,d.body,d.required,d);
  const groups=new Map<number,NarrativeEvent[]>();for(const e of p.events){const group=groups.get(e.chapter)??[];group.push({...e,status:"draft"});groups.set(e.chapter,group);}
  for(const chapter of p.chapters){store.saveDraft("restore",{chapter,events:groups.get(chapter.number)??[],expectedRevision:store.revision()});store.commit("restore",true);}
  store.setEntities(p.entities??[]);store.setConstraints(p.constraints??[]);store.setVolumes(p.volumes??[]);

@@ -21,6 +21,7 @@ import {auditCandidate} from "../src/audit.js";
 import {ProjectLibrary,parseImportedChapter} from "../src/library.js";
 import {applyEdits,parseReview,structuredReviewPrompt} from "../src/review.js";
 import {OllamaEmbedding,fuseContext} from "../src/semantic.js";
+import {parseKnowledgeMeta} from "../src/knowledge.js";
 const dir=dirname(fileURLToPath(import.meta.url));
 let store:NovelStore,win:BrowserWindow,session:Session|undefined,hostId:string, busy=false;
 let credentials:string;
@@ -136,7 +137,7 @@ if(instance)app.whenReady().then(()=>{
  handler("novel:branch",a=>{const name=requireString(a.name,40);if(a.fork===true){const path=branchPath(name);if(existsSync(path))throw new Error("Branch already exists");try{store.fork(path,a.through);}catch(e){rmSync(path,{force:true});throw e;}}else if(!branchList().includes(name))throw new Error("Unknown branch");openBranch(name);return true;});
  handler("novel:importDocuments",async()=>{const r=await dialog.showOpenDialog(win,{properties:["openFile","multiSelections"],filters:[{name:"Text",extensions:["md","txt"]}]});if(r.canceled)return 0;let count=0;for(const path of r.filePaths){if(statSync(path).size>1000000)throw new Error("Document too large");const title=basename(path);store.putDocument("import-"+randomUUID(),title,readFileSync(path,"utf8"));count++;}return count;});
  ipcMain.handle("novel:cancel",e=>{if(e.sender!==win.webContents||e.senderFrame!==win.webContents.mainFrame)throw new Error("Unauthorized IPC");controller?.abort();return true;});
- handler("novel:document",a=>{store.putDocument(requireString(a.id,200),requireString(a.title,500),requireString(a.body),a.required===true);return true;});
+ handler("novel:document",a=>{store.putDocument(requireString(a.id,200),requireString(a.title,500),requireString(a.body),a.required===true,parseKnowledgeMeta(a.meta));return true;});
  handler("novel:skill",async a=>{
   const selected=await dialog.showOpenDialog(win,{properties:["openDirectory"]});
   if(selected.canceled||!selected.filePaths[0])return false;
