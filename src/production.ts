@@ -8,9 +8,10 @@ import {fuseContext} from "./semantic.js";
 import {BudgetProvider} from "./provider.js";
 import {currentPlan} from "./planner.js";
 import {storyContext} from "./story-graph.js";
+import {chooseProfile,type WorkflowChoice,type WorkflowProfile} from "./adaptive.js";
 import {defaultConfig,parseProjectConfig,type ProjectConfig} from "./project-config.js";
-export interface TaskInput {model:string;goal:string;query:string;scene:Scene;extraScenes?:Scene[];title:string;accountId?:string;}
-interface FrozenTask extends TaskInput {revision:number;number:number;records:ContextRecord[];modules:SkillModule[];config:ProjectConfig;}
+export interface TaskInput {model:string;goal:string;query:string;scene:Scene;extraScenes?:Scene[];title:string;accountId?:string;profile?:WorkflowChoice;}
+interface FrozenTask extends TaskInput {revision:number;number:number;records:ContextRecord[];modules:SkillModule[];config:ProjectConfig;resolvedProfile?:WorkflowProfile;}
 export function startTask(store:NovelStore,input:TaskInput,modules=baseline,semantic:ContextRecord[]=[]){
  if(store.pendingHistoryReview().length)throw Error("Review affected historical chapters before continuing");
  const active=store.getSetting("current-job"),prior=active?store.job(active):undefined;
@@ -23,7 +24,7 @@ export function startTask(store:NovelStore,input:TaskInput,modules=baseline,sema
  const volumes=store.volumes();if(volumes.length){const volume=volumes.filter(v=>v.startChapter<=store.chapterCount()+1).at(-1);if(volume)records.push({id:"runtime-volume",source:"volume-plan",text:JSON.stringify(volume),required:true,score:1000,layer:"outline"});}
  const rules=store.constraints();if(rules.length)records.push({id:"runtime-constraints",source:"author-constraints",text:JSON.stringify(rules),required:true,score:1001,layer:"rules"});
  records.push({id:"runtime-project-config",source:"project-config",text:JSON.stringify(config),required:true,score:1000});
- const frozen:FrozenTask={...input,goal:input.goal+"\n本章正文目标汉字数："+config.minChars+"–"+config.maxChars,revision:store.revision(),number:store.chapterCount()+1,records,modules,config};
+ const frozen:FrozenTask={...input,goal:input.goal+"\n本章正文目标汉字数："+config.minChars+"–"+config.maxChars,revision:store.revision(),number:store.chapterCount()+1,records,modules,config,resolvedProfile:chooseProfile(input.profile,[input.scene,...(input.extraScenes??[])])};
  store.beginJob(id,frozen);
  store.setSetting("current-job",id);
  return id;
@@ -35,7 +36,7 @@ export async function runTask(store:NovelStore,id:string,provider:ModelProvider,
  if(!["pending","running","failed"].includes(job.status))throw new Error("Task is not resumable");
  store.setJobStatus(id,"running");
  try{
-   const graph=makeChapterPipeline(new BudgetProvider(provider,input.config.requestBudget??48000),store.events(),input.modules,{read:name=>{onStage?.(name);return store.job(id)?.stages[name];},write:(name,value)=>store.stage(id,name,value)},input.config,store.constraints());
+   const graph=makeChapterPipeline(new BudgetProvider(provider,input.config.requestBudget??48000),store.events(),input.modules,{read:name=>{onStage?.(name);return store.job(id)?.stages[name];},write:(name,value)=>store.stage(id,name,value)},input.config,store.constraints(),input.resolvedProfile??"standard");
    const result=await graph.invoke({records:input.records,budget:input.config.contextBudget,scene:input.scene,extraScenes:input.extraScenes??[],goal:input.goal,chapter:{number:input.number,title:input.title,body:""},revision:input.revision});
    const candidate={...result.candidate,review:result.review,included:result.included,trace:result.trace,estimatedTokens:result.estimatedTokens,report:result.report};
    store.saveDraft("current",candidate);

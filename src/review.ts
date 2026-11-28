@@ -30,3 +30,9 @@ export function applyEdits(body:string,raw:string,allowedQuotes:string[]):string
  return next;
 }
 export const structuredReviewPrompt="审稿：只输出 JSON 数组（无问题返回 []）。每项含 category（continuity/causality/clarity/language/pacing）、severity（major/minor）、quote（逐字引用正文中待改的连续片段）、explanation（具体问题）、instruction（局部修改要求）。仅列有证据的问题，保留自然文风；不要把有意留白或角色主观认知当错误。";
+
+export function mergeReviews(raws:string[],body:string):ReviewReport{
+ const parsed=raws.map(x=>parseReview(x,body)),merged=new Map<string,ReviewIssue>();
+ for(const r of parsed)for(const i of r.issues){const k=JSON.stringify([i.category,i.quote]);const old=merged.get(k);if(!old||old.severity==="minor"&&i.severity==="major")merged.set(k,i);}
+ return {issues:[...merged.values()].slice(0,40),raw:raws.join("\n\n"),structured:parsed.every(x=>x.structured)};
+}
