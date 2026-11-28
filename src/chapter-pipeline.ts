@@ -49,7 +49,7 @@ export function makeChapterPipeline(provider:ModelProvider,history:readonly Narr
    const result=await work();journal?.write(name,result);return result;
  }
  return new StateGraph(S)
- .addNode("compileContext",s=>once("context",()=>{const c=compileContext(s.records,s.budget);return {context:c.text,included:c.included};}))
+ .addNode("compileContext",s=>once("context",()=>{const c=compileContext(s.records,s.budget,config.tokenBudget);return {context:c.text,included:c.included};}))
  .addNode("planChapter",s=>once("plan",async()=>({plan:await provider.generate({instructions:"根据正式资料和本章目标拟定简明细纲，不擅改主线。项目目标优先于 Skill 默认值。"+ruleText(modules,"plan",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal})})})))
  .addNode("writeChapter",s=>once("write",async()=>({chapter:{...s.chapter,body:await provider.generate({instructions:"直接写中文小说正文，保留自然表达与想象力，遵守已确认事实，避免过度结构化。只输出正文。"+ruleText(modules,"write",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal,plan:s.plan})})}})))
  .addNode("reviewChapter",s=>once("review",async()=>({review:await provider.generate({instructions:"审稿，指出具体问题及原文证据，不重写正文。关注必要因果、人物知识边界和动作清晰度。"+ruleText(modules,"audit",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal,body:s.chapter.body})})})))

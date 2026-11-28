@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { projectNarrative, eventKey, type NarrativeEvent } from "./narrative.js";
 import type { ContextRecord } from "./context.js";
+import {rankRecords,expandQuery,validateEntities,type EntityLink} from "./retrieval.js";
 
 export interface Chapter { number: number; title: string; body: string; }
 export interface Candidate { chapter: Chapter; events: NarrativeEvent[]; expectedRevision: number; review?:string; included?:string[]; }
@@ -65,7 +66,12 @@ export class NovelStore {
     } catch(e){this.db.exec("ROLLBACK");throw e;}
   }
   private index(id:string,text:string){this.db.prepare("DELETE FROM search WHERE id=?").run(id);this.db.prepare("INSERT INTO search VALUES(?,?)").run(id,text);}
-  context(query:string,recent=2):ContextRecord[]{
+  entities():EntityLink[]{const raw=this.getSetting("entities");return raw?validateEntities(JSON.parse(raw)):[];}
+  setEntities(raw:unknown){const e=validateEntities(raw);this.db.exec("BEGIN IMMEDIATE");try{this.setSetting("entities",JSON.stringify(e));this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");}catch(err){this.db.exec("ROLLBACK");throw err;}}
+  context(query:string,recent=2,enhanced=false):ContextRecord[]{
+    const entities=enhanced?this.entities():[];
+    const expanded=expandQuery(query,entities);
+    if(enhanced)query=expanded.terms.join(" ");
     const selected=new Map<string,ContextRecord>();
     const hits=new Map<string,number>();
     if([...query.trim()].length>=3){
@@ -80,13 +86,13 @@ export class NovelStore {
     for(const d of this.db.prepare("SELECT * FROM documents").all()){
       const id=String(d.id), text=String(d.title)+"\n"+String(d.body);
       const score=(hits.get(id)??0)+tokens.filter(t=>text.includes(t)).length;
-      if(d.required || score) selected.set(id,{id,source:"document:"+id,text,required:Boolean(d.required),score});
+      if(enhanced||d.required || score) selected.set(id,{id,source:"document:"+id,text,required:Boolean(d.required),score,layer:d.required?"rules":"history"});
     }
     const chapters=this.chapters();
     const recentIds=new Set(chapters.slice(-Math.max(1,recent)).map(c=>c.number));
     for(const c of chapters){
       const id="chapter:"+c.number,score=(hits.get(id)??0)+tokens.filter(t=>c.body.includes(t)).length;
-      if(recentIds.has(c.number)||score) selected.set(id,{id,source:id,text:c.title+"\n"+c.body,required:recentIds.has(c.number),score});
+      if(enhanced||recentIds.has(c.number)||score) selected.set(id,{id,source:id,text:c.title+"\n"+c.body,required:recentIds.has(c.number),score,layer:recentIds.has(c.number)?"recent":"history"});
     }
     // Current state has provenance, not merely a detached generated summary.
     const latest=new Map<string,NarrativeEvent>();
@@ -97,10 +103,10 @@ export class NovelStore {
       const active=e.kind==="foreshadowing"&&e.value!=="resolved";
       if(matches||active||recentIds.has(e.chapter)){
         const id="state:"+e.id;
-        selected.set(id,{id,source:"chapter:"+e.chapter,text,required:false,score:20+matches*5+(active?5:0)});
+        selected.set(id,{id,source:"chapter:"+e.chapter,text,required:false,score:20+matches*5+(active?5:0),layer:"state",reason:active?["unresolved-foreshadowing"]:["state-match"]});
       }
     }
-    return [...selected.values()];
+    return enhanced?rankRecords([...selected.values()],query,{entities}):[...selected.values()];
   }
   // Fork from an approved chapter. Current reference documents are copied
   // intentionally; the author must review any references describing later canon.
@@ -111,7 +117,7 @@ export class NovelStore {
     try{
       if(target.chapters().length||target.documents().length||target.revision()!==0)throw new Error("Fork target not empty");
       for(const doc of this.documents())target.putDocument(doc.id,doc.title,doc.body,doc.required);
-      for(const key of ["skill-modules","skill-root","project-config"]){const value=this.getSetting(key);if(value!==undefined)target.setSetting(key,value);}
+      for(const key of ["skill-modules","skill-root","project-config","entities","constraints","volumes"]){const value=this.getSetting(key);if(value!==undefined)target.setSetting(key,value);}
       for(const chapter of chapters.filter(c=>c.number<=through)){
         target.saveDraft("fork",{chapter,events:events.filter(e=>e.chapter===chapter.number).map(e=>({...e,status:"draft"})),expectedRevision:target.revision()});
         target.commit("fork",true);

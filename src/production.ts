@@ -12,7 +12,7 @@ export function startTask(store:NovelStore,input:TaskInput,modules=baseline){
  if(prior&&["pending","running","failed","awaiting_approval"].includes(prior.status))throw new Error("Resume or discard the current task first");
  const id=randomUUID(),raw=store.getSetting("project-config");
  const config=raw?parseProjectConfig(JSON.parse(raw)):defaultConfig;
- const records=store.context(input.query+" "+input.goal,config.recentChapters);
+ const records=store.context(input.query+" "+input.goal,config.recentChapters,true);
  records.push({id:"runtime-project-config",source:"project-config",text:JSON.stringify(config),required:true,score:1000});
  const frozen:FrozenTask={...input,goal:input.goal+"\n本章正文目标汉字数："+config.minChars+"–"+config.maxChars,revision:store.revision(),number:store.chapters().length+1,records,modules,config};
  store.beginJob(id,frozen);
