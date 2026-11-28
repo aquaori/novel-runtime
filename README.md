@@ -1,24 +1,28 @@
-# Novel Runtime
+# Novel Runtime 0.2
 
-本地优先的长篇中文小说创作工作台。Electron / React / TypeScript / LangGraph / SQLite。
+面向长篇中文小说的本地优先创作工作台。Electron / React / TypeScript / LangGraph / SQLite。
 
-## 运行
+## 快速开始
 
-- Node.js 22+（建议当前受支持的 LTS）。`npm install`，然后 `npm run install:electron`。
-- `npm run start:demo`：本地模拟模型，不联网，独立数据库；适合先体验完整工作流。
-- `npm start`：正式工作台。通过 Continue with ChatGPT 主动连接符合条件的账号，选择官方返回的模型。
-- Windows x64 便携包见 GitHub Actions 的成功运行所附 `novel-runtime-windows-x64` artifact；目前无代码签名。
+- Windows x64 便携版：从本仓库最新成功的 GitHub Actions 运行下载 `novel-runtime-windows-x64`。未签名。
+- 源码运行：Node.js 22+，`npm ci`、`npm run install:electron`、`npm start`。
+- 离线演示：`npm run start:demo`。使用独立数据目录和模拟模型。
+- 0.1 的原有数据库仍位于原目录，在小说工程中显示为“原始项目”，不自动覆盖或清除。升级前建议导出备份。
 
-## 创作流程
+## 长篇创作
 
-1. 设置书名、章节篇幅和上下文预算，导入世界观、大纲、人物等 Markdown / TXT。
-2. 可选：导入解压后的 novel-writing Skill 目录（SKILL.md、references/）。默认轻介入配置在规划、审稿阶段加载规则；严格配置在写作时也加载语言基线。
-3. 指定场景、章目标和相关人物/伏笔检索词，执行上下文编译、规划、写作、审稿、事件提取。完成阶段持久化，失败可恢复。
-4. 检查右侧来源、审稿和带原文证据的状态提议；可定向修订、手动修改事件，正文变化后重新提取。确认提交才进入正式历史。
-5. 可从指定章节创建剧情分支，导出 Markdown，或备份当前分支的正式章节、事件、配置与知识文档到 JSON；恢复到新分支，不覆盖原项目。备份不包含未提交草稿、任务、账号或 Skill，需另行保留/导入。
-6. 不连接模型也能粘贴手动稿件、手动补充状态提议并确认提交；此模式未进行模型审稿或自动提取。
+1. 创建独立小说，设置书名、分卷、预计篇幅和预算。旧章节可按文件名自然排序批量导入；导入仅确认正文，随后可逐章提取历史状态。
+2. 导入 Markdown/TXT，给资料标注正式、规划、待定或废弃及生效章节。人物别名/依赖、世界规则支持结构化配置。
+3. 导入解压后的 novel-writing Skill 文件夹；按需选择主戏型和附加戏型。轻介入默认保留原生语言，严格模式加载语言基线。
+4. 输入目标、检索词，查看检索预览，开始规划、写作、审稿、事件提取。可选最多两轮自动局部修订，默认关闭。预算与额度出错不会自动重试；完成阶段可以恢复或找回正文。
+5. 审查右侧原文证据、状态提议及审稿，定向修订或编辑工作副本，重新验收后再提交。正式稿与未提交工作副本隔离；工作副本延迟自动保存，切换工程前保存。
+6. 创建分支、查询历史状态和未回收伏笔，查看稿件版本差异。导出 Markdown 或当前分支正式项目 JSON；恢复到新分支。
 
-## 测试
+## 可选本地向量检索
+
+在项目参数中填写本机 Ollama 的本地嵌入模型名，随后主动建立/补全索引。只访问 `127.0.0.1:11434/api/embed`，不会自动下载模型或启用云端模型。请确认 Ollama 确实使用本地模型。没有本地服务时留空，全文/实体检索仍可用。
+
+## 验证
 
 ```sh
 npm run typecheck
@@ -31,4 +35,6 @@ npm run benchmark:pack -- ./benchmark-output
 npm run package:win
 ```
 
-Linux E2E 需要可用显示环境（CI 使用 xvfb）。真实 SIWC 登录及推理资格取决于账号、OpenAI 当前政策与应用注册，CI 使用模拟模型，不能证明真实额度或文学质量。应用不绕过平台限额，也不自动轮换账号。See PRIVACY.md, ARCHITECTURE.md, ROADMAP.md and PROGRESS.md.
+桌面工作台也可逐个运行独立匿名写作命题；原生/完整规则注入各1次请求，分阶段介入最多4次。输出匿名正文及 private 映射，实际模型调用消耗订阅额度。
+
+真实 SIWC 登录和模型列表已由作者在 0.1 实测成功。0.2 自动化测试使用模拟模型；真实流式推理、文学评估与本地 Ollama 模型效果仍需实测。详见 ARCHITECTURE.md、PRIVACY.md、ROADMAP.md、PROGRESS.md。

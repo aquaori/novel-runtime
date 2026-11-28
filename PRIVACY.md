@@ -1,7 +1,12 @@
-# Data and account handling
+# Privacy and account handling
 
-Novel Runtime is an independent local application, not an OpenAI product. Manuscripts, knowledge, project branches, tasks and drafts are stored in local SQLite databases. When the author explicitly requests a generation, compiled project excerpts, goal, draft and relevant Skill rules may be sent to OpenAI's public Responses API under the authorized ChatGPT account. The app provides no general-purpose API proxy, background requests, remote token transfer, automatic account rotation or paid API fallback. A task is bound to its account; resuming requires that account. Actual plan limits apply.
+Novel Runtime is an independent local application, not an OpenAI product. Local SQLite stores manuscripts, knowledge, project branches, task journals, working copies, candidate history, local vector index and model-usage records. These are not encrypted by default. Keep backups on trusted storage. Account credentials use OS-protected storage in the Electron main process, not renderer or repository.
 
-Credentials stay in the main process, encrypted using OS-protected storage. The app retains account registration metadata and a stable host ID; sign-out attempts server revocation before clearing local tokens. If revocation cannot be confirmed, disconnect the app in ChatGPT Settings > Usage. Account IDs remain distinct even when email addresses match. The local app does not publish manuscript data. CI uses synthetic data only. The demo mode uses separate storage and does not make model network calls.
+Only explicit model actions send the selected context, task, manuscript excerpts and applicable Skill instructions to OpenAI's official Responses API. Benchmarks do not include current novel knowledge, and use synthetic fixed prompts. No general-purpose proxy, automatic account switching, paid API fallback or quota bypass. Account selection is explicit; resume uses original registered account. Actual limits apply. Sign-out attempts revocation; use ChatGPT Settings > Usage if not confirmed.
 
-See https://openai.com/policies/sign-in-with-chatgpt-terms/ and https://developers.openai.com/siwc/token-sharing-open-source.
+Optional local semantic indexing is off by default. When the author enables it and requests indexing/query, manuscript chunks or queries are sent to the configured Ollama instance at 127.0.0.1:11434. The app refuses names containing cloud, but cannot prove how a separately installed local service handles text; use a genuinely local model. No remote embedding endpoint configured.
+
+Project backups are plain JSON and include confirmed text, events, knowledge and author settings, not account credentials or vector data. Demo uses separate storage and simulated model responses. CI uses synthetic text only. No publication without author action.
+
+https://openai.com/policies/sign-in-with-chatgpt-terms/
+https://developers.openai.com/siwc/token-sharing-open-source

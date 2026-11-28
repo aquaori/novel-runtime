@@ -1,18 +1,11 @@
-# Progress
+# Progress · 0.2
 
-Foundation implementation spans P0–P6. Development branch: feat/foundation, draft PR #1.
+## Verified earlier during this development round
+- Linux CI passed for retrieval, materialized state, review/repair, project isolation storage, desktop integration, 500-chapter indexing, BPE/local embedding mocks, knowledge classification, recovery/diff/multi-scene routing.
+- Commit 19efd1b, CI 46184006705: 33/33 unit/integration tests and 2/2 desktop E2E passed (generation/approval/restart, independent projects/working-copy restoration).
+- Author reported real SIWC login and model catalog work on 0.1. Actual generation not yet tested due to exhausted quota.
 
-## Verified before latest additions
-
-- CI 46177322054, 46177602938, 46177840469 passed.
-- CI 46178254422 built Windows x64 portable artifact; that older commit had a desktop startup defect.
-- CI 46178484150 passed 15 unit/integration tests, typecheck, CLI demo and build, but found invalid branch-name regex at desktop startup.
-- Commit 908184b fixed branch-name validation and CI 46178768811 Linux test job passed, including actual Electron launch, demo drafting, author commit, restart and canon recovery.
-
-## Latest additions
-
-Portable confirmed-project backup and restore into new branch, manual chapter intake, reserved context ID guard, documented limitations, reduced redundant CI runs. Validate on latest commit before distribution.
-
-## Outstanding external acceptance
-
-Real ChatGPT account authorization, returned catalog and streamed inference must be tested locally with the author's account. No credentials have been used in CI. Blind real-model writing tests and long-form real generation are not yet run. Windows packages are unsigned; run latest successful artifact locally. Check PR's latest checks for exact status. No claim of full real-world acceptance.
+## New final changes awaiting CI
+- Historical chapter state extraction with explicit approval, source quote and revision validation, replay of later preconditions.
+- Version 0.2.0, package-lock from successful CI install and npm ci, refreshed architecture/privacy/usage docs.
+- Latest CI and Windows package must be checked before distributing. No live-model literary evaluation, real Ollama or signed installer claimed.

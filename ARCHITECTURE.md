@@ -1,9 +1,25 @@
-# Architecture
+# Architecture · 0.2
 
-ModelProvider abstracts inference from workflow. Context Compiler consumes explicit required records and ranked optional records within a caller-defined budget. Character, world and event references remain visible to the caller. A conservative character-count estimate is not a model tokenizer.
+## Runtime and authority
 
-Narrative State is distinct from LangGraph execution state. Events have unique IDs, chapter numbers and source references; projections are rebuilt from confirmed events. No drafts become canon automatically.
+Electron main process owns SIWC, encrypted account vault, SQLite and filesystem. Renderer is sandboxed and uses allowlisted IPC only. Canon commits require author approval; the server response, model review and event extraction are untrusted proposals. The desktop UI does not hold access/refresh tokens. Demo storage is isolated.
 
-LangGraph controls planning inputs, drafting, review and author interrupt. A checkpoint resumes a pending approval; production durable storage and atomic persistence remain separate tasks. The current graph uses an in-memory checkpointer and a demo provider.
+One database per project branch. The pre-0.2 database remains the legacy project. New independent books use generated IDs and separate directories. Canon chapter text and evidence-bearing events are authoritative. Working copies, candidate revisions, stage journals and model usage are separate. Branch forks copy confirmed chapter prefixes; future canonical knowledge with explicit effective chapter is excluded. Backups contain approved chapters, events, knowledge and author metadata, not credentials, task logs, draft history, embeddings or Skill files.
 
-Future desktop renderer is untrusted: narrow IPC, no credentials, filesystem or unrestricted network access. SQLite is planned for durable records and retrieval, Markdown for human-readable canonical chapters. No duplicate authority between the two.
+## Context compilation
+
+Required author documents, current outline, recent full chapters, latest event projections and historical chunk candidates are retrieved independently. Required facts cannot silently truncate. Persistent Chinese bigram FTS indexes 1200-character chunks with exact UTF-16 offsets into title+newline+body. Entity catalog expands aliases and one-hop authored dependencies. Optional local Ollama embeddings are cached per chunk/model, invalidated by edits, and combined with lexical results. There is no bundled embedding model; use a genuinely local model. Canon/proposed/planned/rejected and effective chapter control visibility. Planned information is labeled noncanonical.
+
+Compilation applies character and o200k_base BPE text-token budgets; final request guard counts instructions plus serialized input and a framing allowance. This is not a guarantee of exact provider tokenization or context limit. Actual usage is recorded when returned. Retrieval trace explains sources, ranking and omissions. Desktop uses chapter/document metadata and lazy reads instead of serializing entire books.
+
+## Canon consistency
+
+Append-only approved events contain chapter, entity, kind, field, value, optional previousValue and exact source quote. Beliefs, resource, commitment and foreshadowing are distinct fields. Latest projection is updated in the same SQLite transaction; historical state is replayed from events. Author constraints support enum, numeric range, forbidden transition and required prior state. Rules validate proposed events, not all possible prose facts. Historical backfill validates original chapter and later preconditions, does not rewrite text. Existing events on a historical chapter cannot be silently replaced.
+
+## Agent orchestration
+
+LangGraph manages compile → plan → write → review → optional bounded repair → extract. Completed node outputs are journaled in SQLite and reused on resume. This is an explicit domain checkpoint implementation, not the framework-native SQLite checkpointer (no native addon dependency). Failed stages may need to repeat; a completed draft can be recovered into a working copy without canonizing it. Review accepts only grounded quotes; optional repairs may change only unique, reviewed spans and are accepted only if major issue count decreases in recheck. This is a heuristic, not proof of improved writing. Automatic repair is off by default. Multiple scene types can route Skill modules. Revisions still require user approval.
+
+## UI and evaluations
+
+Independent books/branches, volume boundaries, classified knowledge, chapter intake, editor working-copy autosave, local history and diff, author review, source inspector, historical state and event editing. The benchmark runner isolates synthetic tasks from the active novel and writes blind manuscripts plus private mapping, with bounded model calls. Real writing comparisons remain author-run. The 500-chapter regression checks retrieval, not actual 500-chapter generation.
