@@ -6,7 +6,7 @@ import {rankRecords,expandQuery,validateEntities,type EntityLink} from "./retrie
 import {checkConstraints,validateConstraints,type Constraint} from "./constraints.js";
 
 export interface Chapter { number: number; title: string; body: string; }
-export interface Candidate { chapter: Chapter; events: NarrativeEvent[]; expectedRevision: number; review?:string; included?:string[]; }
+export interface Candidate { chapter: Chapter; events: NarrativeEvent[]; expectedRevision: number; review?:string; included?:string[]; trace?:import("./context.js").CompiledContext["trace"]; estimatedTokens?:number; report?:import("./review.js").ReviewReport; }
 export class NovelStore {
   private readonly db: DatabaseSync;
   constructor(path: string) {

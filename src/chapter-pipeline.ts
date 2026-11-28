@@ -8,12 +8,13 @@ import type {Candidate,Chapter} from "./store.js";
 import {randomUUID} from "node:crypto";
 import {modulesForChapter} from "./skill-import.js";
 import type {Constraint} from "./constraints.js";
+import {parseReview,applyEdits,structuredReviewPrompt,type ReviewReport} from "./review.js";
 import {defaultConfig,type ProjectConfig} from "./project-config.js";
 const S=Annotation.Root({
  records:Annotation<ContextRecord[]>(), budget:Annotation<number>(), scene:Annotation<Scene>(),
  goal:Annotation<string>(), chapter:Annotation<Chapter>(), revision:Annotation<number>(),
- context:Annotation<string>(), included:Annotation<string[]>(), plan:Annotation<string>(),
- review:Annotation<string>(), candidate:Annotation<Candidate>(), findings:Annotation<Finding[]>(),
+ context:Annotation<string>(), included:Annotation<string[]>(), plan:Annotation<string>(), trace:Annotation<ReturnType<typeof compileContext>["trace"]>(), estimatedTokens:Annotation<number>(),
+ review:Annotation<string>(), report:Annotation<ReviewReport>(), candidate:Annotation<Candidate>(), findings:Annotation<Finding[]>(),
 });
 function ruleText(modules:SkillModule[],stage:"plan"|"write"|"audit",scene:Scene,chapter:number,budget:number){
  const selected=routeSkills(modulesForChapter(modules,chapter),stage,scene,budget);
@@ -50,10 +51,29 @@ export function makeChapterPipeline(provider:ModelProvider,history:readonly Narr
    const result=await work();journal?.write(name,result);return result;
  }
  return new StateGraph(S)
- .addNode("compileContext",s=>once("context",()=>{const c=compileContext(s.records,s.budget,config.tokenBudget);return {context:c.text,included:c.included};}))
+ .addNode("compileContext",s=>once("context",()=>{const c=compileContext(s.records,s.budget,config.tokenBudget);return {context:c.text,included:c.included,trace:c.trace,estimatedTokens:c.estimatedTokens};}))
  .addNode("planChapter",s=>once("plan",async()=>({plan:await provider.generate({instructions:"根据正式资料和本章目标拟定简明细纲，不擅改主线。项目目标优先于 Skill 默认值。"+ruleText(modules,"plan",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal})})})))
  .addNode("writeChapter",s=>once("write",async()=>({chapter:{...s.chapter,body:await provider.generate({instructions:"直接写中文小说正文，保留自然表达与想象力，遵守已确认事实，避免过度结构化。只输出正文。"+ruleText(modules,"write",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal,plan:s.plan})})}})))
- .addNode("reviewChapter",s=>once("review",async()=>({review:await provider.generate({instructions:"审稿，指出具体问题及原文证据，不重写正文。关注必要因果、人物知识边界和动作清晰度。"+ruleText(modules,"audit",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal,body:s.chapter.body})})})))
+ .addNode("reviewChapter",s=>once("review",async()=>{
+ const review=await provider.generate({instructions:structuredReviewPrompt+ruleText(modules,"audit",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal,body:s.chapter.body})});
+ return {review,report:parseReview(review,s.chapter.body)};
+ }))
+ .addNode("repairChapter",async s=>{
+  let chapter=s.chapter,review=s.review,report=s.report??parseReview(review,chapter.body);
+  for(let i=0;i<(config.autoRevision??0);i++){
+   const issues=report.issues.filter(x=>x.severity==="major");
+   if(!report.structured||!issues.length)break;
+   const patch=await once("repair-"+i,async()=>provider.generate({instructions:"只输出 JSON 数组，每项 quote 和 replacement。quote 必须与给出的审稿片段逐字相同。只解决明确重大问题，禁止改写其他段落。",context:JSON.stringify({references:s.context,body:chapter.body,issues})}));
+   let next:string;try{next=applyEdits(chapter.body,patch,issues.map(x=>x.quote));}catch{break;}
+   if(next===chapter.body)break;
+   const audit=await once("recheck-"+i,async()=>provider.generate({instructions:structuredReviewPrompt+ruleText(modules,"audit",s.scene,chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal,body:next})}));
+   const result=parseReview(audit,next);
+   // Refuse a patch that increases the number of grounded major findings, or yields invalid review.
+   if(!result.structured||result.issues.filter(x=>x.severity==="major").length>=issues.length)break;
+   chapter={...chapter,body:next};review=audit;report=result;
+  }
+  return {chapter,review,report};
+ })
  .addNode("extractEvents",s=>once("extract",async()=>{const candidate=await prepareCandidate(provider,s.chapter,s.revision,s.context);return {candidate,findings:auditCandidate(candidate,history,config.minChars,config.maxChars,rules)};}))
- .addEdge(START,"compileContext").addEdge("compileContext","planChapter").addEdge("planChapter","writeChapter").addEdge("writeChapter","reviewChapter").addEdge("reviewChapter","extractEvents").addEdge("extractEvents",END).compile();
+ .addEdge(START,"compileContext").addEdge("compileContext","planChapter").addEdge("planChapter","writeChapter").addEdge("writeChapter","reviewChapter").addEdge("reviewChapter","repairChapter").addEdge("repairChapter","extractEvents").addEdge("extractEvents",END).compile();
 }

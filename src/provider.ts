@@ -1,3 +1,4 @@
+export interface Usage {inputTokens:number;outputTokens:number;totalTokens:number;}
 export interface GenerateRequest { instructions: string; context: string; signal?:AbortSignal; onDelta?:(text:string)=>void; }
 export interface ModelProvider { generate(request: GenerateRequest): Promise<string>; }
 export class MockProvider implements ModelProvider {
@@ -6,7 +7,7 @@ export class MockProvider implements ModelProvider {
 }
 // Transport only. Token acquisition is deliberately separate and not implemented.
 export class ResponsesProvider implements ModelProvider {
-  constructor(private readonly token: () => Promise<string>, private readonly model: string, private readonly transport: typeof fetch = fetch,private readonly signal?:AbortSignal,private readonly onDelta?:(text:string)=>void) {}
+  constructor(private readonly token: () => Promise<string>, private readonly model: string, private readonly transport: typeof fetch = fetch,private readonly signal?:AbortSignal,private readonly onDelta?:(text:string)=>void,private readonly onUsage?:(usage:Usage)=>void) {}
   async generate(request: GenerateRequest): Promise<string> {
     const response = await this.transport("https://api.openai.com/v1/responses", {
       method:"POST",
@@ -24,7 +25,7 @@ export class ResponsesProvider implements ModelProvider {
       if (!data || data==="[DONE]") return;
       const event=JSON.parse(data);
       if (event.type==="response.output_text.delta" && typeof event.delta==="string"){output+=event.delta;(request.onDelta??this.onDelta)?.(event.delta);}
-      if (event.type==="response.completed") completed=true;
+      if (event.type==="response.completed") {completed=true;const u=event.response?.usage;if(u&&[u.input_tokens,u.output_tokens,u.total_tokens].every(n=>Number.isSafeInteger(n)&&n>=0))this.onUsage?.({inputTokens:u.input_tokens,outputTokens:u.output_tokens,totalTokens:u.total_tokens});}
       if (["error","response.failed","response.incomplete"].includes(event.type)) {const code=event.response?.error?.code??event.code;throw new Error("Inference did not complete"+(typeof code==="string"&&/^[a-zA-Z0-9_]{1,100}$/.test(code)?": "+code:""));}
     };
     try {
