@@ -7,10 +7,10 @@ import {parseVolumes,type Volume} from "./library.js";
 import {parseKnowledgeMeta,type KnowledgeMeta} from "./knowledge.js";
 import {parsePlan,type PlanNode} from "./planner.js";
 type Document={id:string;title:string;body:string;required:boolean}&KnowledgeMeta;
-export interface ProjectBackup {format:"novel-runtime/project-v1";config:ProjectConfig;chapters:Chapter[];events:NarrativeEvent[];documents:Document[];entities?:EntityLink[];constraints?:Constraint[];volumes?:Volume[];outline?:PlanNode[];}
+export interface ProjectBackup {format:"novel-runtime/project-v1";config:ProjectConfig;chapters:Chapter[];events:NarrativeEvent[];documents:Document[];entities?:EntityLink[];constraints?:Constraint[];volumes?:Volume[];outline?:PlanNode[];historyReview?:number[];}
 export function exportProject(store:NovelStore):ProjectBackup{
  const raw=store.getSetting("project-config");
- return {format:"novel-runtime/project-v1",config:raw?parseProjectConfig(JSON.parse(raw)):defaultConfig,chapters:store.chapters(),events:store.events(),documents:store.documents(),entities:store.entities(),constraints:store.constraints(),volumes:store.volumes(),outline:store.plan()};
+ return {format:"novel-runtime/project-v1",config:raw?parseProjectConfig(JSON.parse(raw)):defaultConfig,chapters:store.chapters(),events:store.events(),documents:store.documents(),entities:store.entities(),constraints:store.constraints(),volumes:store.volumes(),outline:store.plan(),historyReview:store.pendingHistoryReview()};
 }
 function record(x:unknown):Record<string,unknown>{if(!x||typeof x!=="object"||Array.isArray(x))throw Error("Invalid backup record");return x as Record<string,unknown>;}
 function str(x:unknown,max:number){if(typeof x!=="string"||!x.trim()||x.length>max)throw Error("Invalid backup string");return x;}
@@ -29,8 +29,9 @@ export function parseBackup(raw:unknown):ProjectBackup{
   if(typeof e.value!=="string"||e.value.length>10000||e.previousValue!==undefined&&typeof e.previousValue!=="string")throw Error("Invalid event value");
   return {id:str(e.id,100),chapter,entityId:str(e.entityId,200),field:str(e.field,200),value:e.value,kind:e.kind as NarrativeEvent["kind"],previousValue:e.previousValue as string|undefined,source:{chapterId:String(chapter),quote},status:"canonical" as const};
  });
+ const historyReview=list(r.historyReview??[],100000).map(n=>{if(!Number.isSafeInteger(n)||Number(n)<1||Number(n)>chapters.length)throw Error("Invalid history review queue");return Number(n);});
  projectNarrative(events);
- return {format:"novel-runtime/project-v1",config,chapters,events,documents,entities:validateEntities(r.entities??[]),constraints:validateConstraints(r.constraints??[]),volumes:parseVolumes(r.volumes??[]),outline:parsePlan(r.outline??[])};
+ return {format:"novel-runtime/project-v1",config,chapters,events,documents,entities:validateEntities(r.entities??[]),constraints:validateConstraints(r.constraints??[]),volumes:parseVolumes(r.volumes??[]),outline:parsePlan(r.outline??[]),historyReview:[...new Set(historyReview)]};
 }
 // Caller must use a fresh branch file and remove it if restoration fails.
 export function restoreProject(store:NovelStore,raw:unknown){
@@ -40,5 +41,5 @@ export function restoreProject(store:NovelStore,raw:unknown){
  for(const d of p.documents)store.putDocument(d.id,d.title,d.body,d.required,d);
  const groups=new Map<number,NarrativeEvent[]>();for(const e of p.events){const group=groups.get(e.chapter)??[];group.push({...e,status:"draft"});groups.set(e.chapter,group);}
  for(const chapter of p.chapters){store.saveDraft("restore",{chapter,events:groups.get(chapter.number)??[],expectedRevision:store.revision()});store.commit("restore",true);}
- store.setEntities(p.entities??[]);store.setConstraints(p.constraints??[]);store.setVolumes(p.volumes??[]);if(p.outline?.length)store.setPlan(p.outline,store.revision(),true);
+ store.setEntities(p.entities??[]);store.setConstraints(p.constraints??[]);store.setVolumes(p.volumes??[]);if(p.outline?.length)store.setPlan(p.outline,store.revision(),true);store.setSetting("history-review",JSON.stringify(p.historyReview??[]));
 }

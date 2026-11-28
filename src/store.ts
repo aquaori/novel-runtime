@@ -163,6 +163,44 @@ export class NovelStore {
     for(const e of latest.values())records.push({id:"state:"+e.id,source:"chapter:"+e.chapter,text:JSON.stringify(e),required:false,score:20,layer:"state"});
     return records;
   }
+  pendingHistoryReview():number[]{const raw=this.getSetting("history-review");return raw?JSON.parse(raw):[];}
+  canonVersions(number:number){return this.db.prepare("SELECT id,payload,created FROM canon_versions WHERE chapter=? ORDER BY id DESC LIMIT 30").all(number).map(r=>({id:Number(r.id),candidate:JSON.parse(String(r.payload)) as Candidate,created:Number(r.created)}));}
+  historicalImpact(candidate:Candidate){
+    const old=this.chapter(candidate.chapter.number),n=candidate.chapter.number;
+    if(!old||candidate.expectedRevision!==this.revision()||!candidate.chapter.title.trim()||!candidate.chapter.body.trim()||candidate.chapter.body.length>1000000||candidate.chapter.title.length>500)throw Error("Invalid or stale historical revision");
+    const previous=this.events(),before=previous.filter(e=>e.chapter<n),after=previous.filter(e=>e.chapter>n);
+    const proposed=candidate.events.map(e=>{
+      if(e.status!=="draft"||e.chapter!==n||e.source.chapterId!==String(n)||!e.source.quote||!candidate.chapter.body.includes(e.source.quote))throw Error("Unverified historical evidence");
+      return {...e,status:"canonical" as const};
+    });
+    const keys=new Set([...previous.filter(e=>e.chapter===n),...proposed].map(e=>JSON.stringify([e.entityId,eventKey(e)])));
+    const affected=[...new Set(after.filter(e=>keys.has(JSON.stringify([e.entityId,eventKey(e)]))).map(e=>e.chapter))];
+    const replay=[...before,...proposed,...after];
+    projectNarrative(replay);
+    const violations=checkConstraints(before,[...proposed,...after],this.constraints());
+    if(violations.length)throw Error(violations.map(v=>v.message).join("; "));
+    return {chapter:n,affected,review:Array.from({length:this.chapterCount()-n},(_,i)=>n+i+1),proposed};
+  }
+  reviseCanon(candidate:Candidate,approved:boolean){
+    if(approved!==true)throw Error("Author approval required");
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      const impact=this.historicalImpact(candidate),n=candidate.chapter.number,old=this.chapter(n)!;
+      const previous=this.events().filter(e=>e.chapter===n).map(e=>({...e,status:"draft" as const}));
+      this.db.prepare("INSERT INTO canon_versions(chapter,payload,created) VALUES(?,?,?)").run(n,JSON.stringify({chapter:old,events:previous,expectedRevision:this.revision()}),Date.now());
+      this.db.prepare("UPDATE chapters SET title=?,body=?,digest=? WHERE number=?").run(candidate.chapter.title,candidate.chapter.body,createHash("sha256").update(candidate.chapter.body).digest("hex"),n);
+      this.db.prepare("DELETE FROM events WHERE chapter=?").run(n);
+      for(const e of impact.proposed)this.db.prepare("INSERT INTO events VALUES(?,?,?)").run(e.id,e.chapter,JSON.stringify(e));
+      this.index("chapter:"+n,candidate.chapter.title+"\n"+candidate.chapter.body);
+      this.db.exec("DELETE FROM latest_events");for(const e of this.events())this.projectEvent(e);
+      this.setSetting("history-review",JSON.stringify([...new Set([...this.pendingHistoryReview().filter(x=>x!==n),...impact.review])].sort((a,b)=>a-b)));
+      this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");return impact;
+    }catch(e){this.db.exec("ROLLBACK");throw e;}
+  }
+  acknowledgeHistory(number:number,expectedRevision:number,approved:boolean){
+    if(approved!==true||!Number.isSafeInteger(number)||!this.pendingHistoryReview().includes(number))throw Error("Confirm an affected chapter");
+    this.db.exec("BEGIN IMMEDIATE");try{if(expectedRevision!==this.revision())throw Error("Stale review");this.setSetting("history-review",JSON.stringify(this.pendingHistoryReview().filter(n=>n!==number)));this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");}catch(e){this.db.exec("ROLLBACK");throw e;}
+  }
   validateBackfill(c:Candidate){
     const original=this.chapter(c.chapter.number);
     if(!original||original.title!==c.chapter.title||original.body!==c.chapter.body||c.expectedRevision!==this.revision())throw Error("Historical manuscript or revision changed");
@@ -347,6 +385,7 @@ export class NovelStore {
         target.commit("fork",true);
       }
       const constraints=this.getSetting("constraints");if(constraints!==undefined)target.setSetting("constraints",constraints);
+      target.setSetting("history-review",JSON.stringify(this.pendingHistoryReview().filter(n=>n<=through)));
       target.setSetting("forked-at",String(through));
     }finally{target.close();}
   }
@@ -370,6 +409,7 @@ export class NovelStore {
     if(approved!==true)throw new Error("Author approval required");
     this.db.exec("BEGIN IMMEDIATE");
     try{
+      if(this.pendingHistoryReview().length)throw Error("Review affected historical chapters before continuing");
       const c=this.loadDraft(id); if(!c)throw new Error("Unknown draft");
       if(c.expectedRevision!==this.revision())throw new Error("Stale draft");
       const {chapter,events}=c;

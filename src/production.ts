@@ -11,6 +11,7 @@ import {defaultConfig,parseProjectConfig,type ProjectConfig} from "./project-con
 export interface TaskInput {model:string;goal:string;query:string;scene:Scene;extraScenes?:Scene[];title:string;accountId?:string;}
 interface FrozenTask extends TaskInput {revision:number;number:number;records:ContextRecord[];modules:SkillModule[];config:ProjectConfig;}
 export function startTask(store:NovelStore,input:TaskInput,modules=baseline,semantic:ContextRecord[]=[]){
+ if(store.pendingHistoryReview().length)throw Error("Review affected historical chapters before continuing");
  const active=store.getSetting("current-job"),prior=active?store.job(active):undefined;
  if(prior&&["pending","running","failed","awaiting_approval"].includes(prior.status))throw new Error("Resume or discard the current task first");
  const id=randomUUID(),raw=store.getSetting("project-config");
