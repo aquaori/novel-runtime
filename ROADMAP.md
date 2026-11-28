@@ -1,17 +1,19 @@
 # Roadmap
 
-0.1 foundation: implemented P0–P6 skeleton and passed Windows packaging. Author reported real SIWC login and catalog success.
+## 0.1–0.2
+Foundation: SIWC, chapter workflow, project library, retrieval, state projection, constraints, review, drafts, backup. 0.2 Windows and Linux CI green, real login/catalog reported by author.
 
-0.2 production-oriented expansion: see docs/VISION-0.2.md.
-- NR-21 indexed context, BPE request guard, entity graph, optional local vector search, retrieval trace.
-- NR-22 current projection, classified knowledge, author constraints, historical backfill.
-- NR-23 structured review, bounded passage repair, journal resume and quota-safe recovery.
-- NR-24 isolated books, branch, volume metadata, batch import, portable canon backup.
-- NR-25 working copy autosave, revision history/diff, selected-span edits, inspection.
-- NR-26 500-chapter fixture, isolated real-model benchmark runner, extended E2E, reproducible dependency lock.
+## 0.3–0.5 release candidate
+- Hierarchical outline, scene ordering, dependency validation, revisions and impact/coverage diagnostics.
+- Project-scoped author Copilot (bounded structured JSON tool loop, not arbitrary tool execution), atomic approval proposals, source-document initialization and writing-task handoff.
+- Historical single-chapter revisions, archived originals, later state replay and explicit downstream review queue.
+- Author-approved story graph with time, movement, causal links, knowledge acquisition/use, foreshadow scheduling, analytics and optional model extraction. Draft graph can be committed with the chapter.
+- Adaptive optional context lanes, fingerprinted approved memories, quick/standard/deep profiles and independent parallel review requests on the same selected model.
+- Dedicated author studio, visual metadata/event forms, Tiptap editor with explicit Markdown diff, reading/focus/search modes, task inspector.
+- Dependency lock, regression and integrated desktop E2E.
 
-## Remaining real-world acceptance and research
-- Real authorized SIWC generation in 0.2, interruption recovery with actual service limits, literary benchmark and long-form author trials.
-- Real local embedding model evaluation, ranking calibration and context budget calibration by actual usage.
-- Rich-text editor and accessibility polish, explicit timeline/space constraints beyond author rules, broader semantic consistency and review independence. Native framework checkpoints are intentionally not required by the current durable journal design.
-- Full Windows interactive acceptance; unsigned portable package is a test distribution, not signed release.
+## Toward 1.0
+- General multi-chapter atomic rewrite when downstream preconditions conflict; full project archive including draft/plan/canon versions, conversation and task history; restore full revision graph.
+- Better guided onboarding, accessibility/keyboard interaction, scalable graphical boards and UI refinement. Metadata graphs require author-defined timestamps and relationships; ambiguous semantic conflicts cannot be mechanically proven.
+- More rigorous retrieval and literary benchmark, real 500+ chapter project trials, independently calibrated reviews, optional multiple model providers.
+- Live SIWC inference and actual account recovery behavior, actual local embedding performance, Windows user acceptance, signed distribution and release process.

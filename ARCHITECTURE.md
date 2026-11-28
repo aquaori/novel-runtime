@@ -1,4 +1,4 @@
-# Architecture · 0.2
+# Architecture · 0.5
 
 ## Runtime and authority
 
@@ -23,3 +23,17 @@ LangGraph manages compile → plan → write → review → optional bounded rep
 ## UI and evaluations
 
 Independent books/branches, volume boundaries, classified knowledge, chapter intake, editor working-copy autosave, local history and diff, author review, source inspector, historical state and event editing. The benchmark runner isolates synthetic tasks from the active novel and writes blind manuscripts plus private mapping, with bounded model calls. Real writing comparisons remain author-run. The 500-chapter regression checks retrieval, not actual 500-chapter generation.
+
+## Author lifecycle and approvals
+
+A typed outline DAG stores book, volume, arc, chapter and scene ranges. Author-approved changes are revision-checked and archived; current hierarchy enters generation as planned context. Copilot uses a bounded JSON protocol with explicit read-only tool dispatch. Mutating proposals are validated and committed atomically after author approval, with revision CAS. Initialization can bundle knowledge, entity and rule proposals. It does not autonomously rewrite manuscript. A writing-task proposal queues a goal for the author.
+
+Historical single-chapter revisions archive the old manuscript/events, validate all replayed state preconditions and current graph evidence, rebuild indexes/projection atomically and mark subsequent chapters for explicit review. It refuses conflicting later states rather than silently deleting events. Restoring archived text is a new revision. Story graph is a distinct author-approved layer with explicit story time, location, causal DAG, information acquisition/use and foreshadow links. Unknown routes or missing knowledge records produce warnings; known contradictions produce errors. Optional draft graph extraction merges new annotations only, and chapter approval commits them together. Exact quote matching establishes provenance, not the truth of a semantic inference.
+
+## Context and adaptive workflow
+
+Approved chapter-range memories have source fingerprints and stale summaries are excluded. Optional context lanes reserve space for state and historical records, with shared preview/generation assembly. Quick mode omits model planning and review but still extracts events and requires author approval. Deep mode requests separate literary and continuity reviews from the selected model concurrently; the journal persists each result independently. These are separate inferences, not independent model families. Repair remains bounded and optional. Stage outputs and final approval state are journaled transactionally.
+
+## Desktop author studio
+
+Separate workspace for Copilot, outline, graph, rule metadata, memory, historical revisions and trace. Rich editor is an explicit Tiptap Markdown conversion with diff approval; raw Markdown remains authoritative and unsupported formatting can normalize. No network access from renderer. All filesystem/database/model actions use allowlisted IPC and main-process validation. The UI is an initial visual implementation, not an accessibility-audited final design.

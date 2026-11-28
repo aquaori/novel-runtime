@@ -17,9 +17,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install --no-audit --no-fund
-      - name: Export updated dependency lock
-        run: node -e "console.log('NR_LOCK_BEGIN');console.log(require('fs').readFileSync('package-lock.json','utf8'));console.log('NR_LOCK_END')"
+      - run: npm ci --no-audit --no-fund
       - run: npx --no-install install-electron
       - run: npm run typecheck
       - run: npm test
@@ -38,7 +36,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
       - run: npx --no-install install-electron
       - run: npm run package:win
       - uses: actions/upload-artifact@v4

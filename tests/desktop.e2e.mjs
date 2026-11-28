@@ -54,7 +54,7 @@ test("0.5 workbench: rich draft, visual events, Copilot, outline and grounded hi
  const dir=await mkdtemp(join(tmpdir(),"novel-studio-e2e-"));let app;
  try{
  const launch=()=>_electron.launch({executablePath,args:[".","--demo"],env:{...process.env,NOVEL_RUNTIME_TEST_DIR:dir},timeout:30000});
- app=await launch();let page=await app.firstWindow();page.on("dialog",d=>d.accept());page.on("pageerror",e=>console.error("renderer:",e.message));
+ app=await launch();let page=await app.firstWindow();page.on("dialog",d=>d.accept());page.on("pageerror",e=>console.error("renderer:",e.message));page.setDefaultTimeout(20000);
  await page.getByText("Demo · 无网络",{exact:true}).waitFor();
  await page.locator(".editor").fill("她推开门。");
  await page.getByRole("button",{name:"富文本编辑",exact:true}).click();
@@ -111,6 +111,6 @@ test("0.5 workbench: rich draft, visual events, Copilot, outline and grounded hi
  await studio.getByRole("button",{name:/使用 .* 稿件（重新校验）/}).waitFor();
  await studio.getByRole("button",{name:"返回正文"}).click();
  await page.getByRole("button",{name:"第1章",exact:true}).click();
- await page.locator(".prose").getByText("她推开门。灯还亮着。屋里很安静。",{exact:true}).waitFor();
+ await page.waitForFunction(()=>document.querySelector(".prose")?.textContent==="她推开门。灯还亮着。屋里很安静。");
  }finally{if(app)await app.close().catch(()=>{});await rm(dir,{recursive:true,force:true});}
 });

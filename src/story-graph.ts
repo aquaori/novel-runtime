@@ -54,7 +54,7 @@ export function auditStoryGraph(graph:StoryGraph,chapterBody:(n:number)=>string|
   for(let i=1;i<points.length;i++){
    const a=points[i-1],b=points[i];if(a.place===b.place)continue;
    const k=JSON.stringify([a.place,b.place]);if(!cache.has(k))cache.set(k,shortest(graph.routes,a.place!,b.place!));const min=cache.get(k);
-   if(a.tick===b.tick||min!==undefined&&b.tick-a.tick<min)issues.push({code:"travel-time",message:actor+" 无法在所标注时间内从 "+a.place+" 到 "+b.place,points:[a.id,b.id],severity:"error"});
+   if(min===undefined?a.tick===b.tick:b.tick-a.tick<min)issues.push({code:"travel-time",message:actor+" 无法在所标注时间内从 "+a.place+" 到 "+b.place,points:[a.id,b.id],severity:"error"});
    else if(min===undefined)issues.push({code:"unknown-route",message:actor+" 的移动路径尚未定义",points:[a.id,b.id],severity:"warning"});
   }
  }

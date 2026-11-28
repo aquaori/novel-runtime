@@ -10,3 +10,5 @@ Project backups are plain JSON and include confirmed text, events, knowledge and
 
 https://openai.com/policies/sign-in-with-chatgpt-terms/
 https://developers.openai.com/siwc/token-sharing-open-source
+
+0.5 also stores project-scoped Copilot conversations, proposals, story annotations, outline and manuscript revision history, and confirmed summaries in local SQLite. Explicit Copilot/initialization/summary/graph actions send the selected project excerpts and relevant conversation/tool results to the selected OpenAI model. The rich-text editor is local; no external rendering service. Confirmed-project export does not include account credentials or conversation/task/version history. Model-generated changes remain proposals until author confirmation.

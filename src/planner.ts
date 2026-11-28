@@ -44,6 +44,7 @@ export function planImpact(before:PlanNode[],after:PlanNode[],written:number){
 }
 
 export function reorderScene(nodes:PlanNode[],source:string,target:string){
+ if(source===target)return nodes;
  const a=nodes.find(x=>x.id===source),b=nodes.find(x=>x.id===target);
  if(!a||!b||a.level!=="scene"||b.level!=="scene"||a.parent!==b.parent)throw Error("Only scenes of the same chapter can be reordered");
  const result=nodes.filter(x=>x.id!==source);result.splice(result.findIndex(x=>x.id===target),0,a);return result;
