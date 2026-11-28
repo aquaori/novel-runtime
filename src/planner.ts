@@ -29,7 +29,7 @@ export function parsePlan(raw:unknown):PlanNode[]{
  return nodes;
 }
 export function currentPlan(nodes:PlanNode[],chapter:number){
- return nodes.filter(n=>n.status!=="abandoned"&&n.start<=chapter&&n.end>=chapter).sort((a,b)=>levels.indexOf(a.level)-levels.indexOf(b.level)||a.id.localeCompare(b.id));
+ return nodes.filter(n=>n.status!=="abandoned"&&n.start<=chapter&&n.end>=chapter).sort((a,b)=>levels.indexOf(a.level)-levels.indexOf(b.level)||a.start-b.start);
 }
 export function planImpact(before:PlanNode[],after:PlanNode[],written:number){
  const old=new Map(before.map(n=>[n.id,n])),next=new Map(after.map(n=>[n.id,n]));
@@ -39,4 +39,20 @@ export function planImpact(before:PlanNode[],after:PlanNode[],written:number){
  const ranges=[...affected].flatMap(id=>[old.get(id),next.get(id)].filter((n):n is PlanNode=>!!n)).map(n=>({start:n.start,end:n.end}));
  const writtenRanges=ranges.filter(r=>r.start<=written).map(r=>({start:r.start,end:Math.min(r.end,written)}));
  return {changed:[...changed],affected:[...affected],writtenRanges};
+}
+
+export function reorderScene(nodes:PlanNode[],source:string,target:string){
+ const a=nodes.find(x=>x.id===source),b=nodes.find(x=>x.id===target);
+ if(!a||!b||a.level!=="scene"||b.level!=="scene"||a.parent!==b.parent)throw Error("Only scenes of the same chapter can be reordered");
+ const result=nodes.filter(x=>x.id!==source);result.splice(result.findIndex(x=>x.id===target),0,a);return result;
+}
+export function planDiagnostics(nodes:PlanNode[],written:number){
+ const by=new Map(nodes.map(n=>[n.id,n]));
+ return nodes.filter(n=>n.status!=="abandoned").flatMap(n=>{
+  const issues:string[]=[];
+  if(n.status==="completed"&&n.end>written)issues.push("标记完成但部分章节尚未写入");
+  if(n.status==="planned"&&n.end<=written)issues.push("已越过规划区间，需作者核对完成情况");
+  for(const d of n.dependsOn)if(by.get(d)?.status!=="completed"&&n.start<=written)issues.push("前置规划未标记完成："+(by.get(d)?.title??d));
+  return issues.map(message=>({id:n.id,title:n.title,message}));
+ });
 }

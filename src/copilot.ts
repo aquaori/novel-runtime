@@ -52,6 +52,7 @@ export async function runCopilot(store:NovelStore,provider:ModelProvider,message
    store.saveProposal(proposal.id,proposal);
   }
   store.appendCopilot("assistant",reply);
+  store.setSetting("copilot-trace",JSON.stringify(trace));
   return {reply,trace,proposal};
  }
  throw Error("Copilot exhausted call budget");
@@ -60,7 +61,7 @@ export async function initializeProject(store:NovelStore,provider:ModelProvider,
  if(!Array.isArray(ids)||!ids.length||ids.length>30||new Set(ids).size!==ids.length)throw Error("Select 1–30 documents");
  const revision=store.revision(),docs=ids.map(id=>{const d=store.document(id);if(!d)throw Error("Unknown selected document");return d;});
  const context=compileContext(docs.map(d=>({id:d.id,source:"document:"+d.id,text:JSON.stringify(d),required:true,score:1})),40000,24000).text;
- const raw=await provider.generate({instructions:"从作者明确选中的资料提议分类整理知识库，严格保留原文含义，未确认的内容标记 proposed，不要补编。只返回 JSON 对象 {description,change:{kind:'knowledge',documents:[{id,title,body,required,status,category,effectiveChapter}]}}。"+copilotInstructions,context});
+ const raw=await provider.generate({instructions:"从作者明确选中的资料提议分类整理知识库，严格保留原文含义，未确认的内容标记 proposed，不要补编。只返回 JSON 对象 {description,change:{kind:'knowledge',documents:[{id,title,body,required,status,category,effectiveChapter}]}}。"+" 文档状态仅使用 canonical/planned/proposed/rejected；类别仅使用 charter/world/character/outline/foreshadow/style/notes。不得输出工具调用。",context});
  const result=parse(raw),change=parseChange(result.change);
  if(change.kind!=="knowledge")throw Error("Initialization must propose knowledge only");
  if(store.revision()!==revision)throw Error("Project changed");
