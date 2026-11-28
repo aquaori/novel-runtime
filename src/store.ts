@@ -8,6 +8,7 @@ import {parseVolumes,type Volume} from "./library.js";
 import {cosine,unitVector,type EmbeddingProvider} from "./semantic.js";
 import {parseKnowledgeMeta,knowledgeAvailable,knowledgeLabel,type KnowledgeMeta} from "./knowledge.js";
 import {parsePlan,planImpact,type PlanNode} from "./planner.js";
+import {parseChange,type Proposal} from "./proposals.js";
 
 export interface WorkingCopy {number:number;title:string;body:string;revision:number;updatedAt:number;}
 export interface Chapter { number: number; title: string; body: string; }
@@ -79,6 +80,24 @@ export class NovelStore {
   saveProposal(id:string,payload:unknown){this.db.prepare("INSERT INTO proposals VALUES(?,?,?)").run(id,JSON.stringify(payload),"pending");}
   proposal(id:string){const row=this.db.prepare("SELECT payload,status FROM proposals WHERE id=?").get(id);return row?{payload:JSON.parse(String(row.payload)),status:String(row.status)}:undefined;}
   setProposalStatus(id:string,status:"accepted"|"rejected"){const r=this.db.prepare("UPDATE proposals SET status=? WHERE id=? AND status='pending'").run(status,id);if(!r.changes)throw Error("Proposal not pending");}
+  applyProposal(id:string,approved:boolean){
+    if(approved!==true)throw Error("Author approval required");
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      const row=this.proposal(id);if(!row||row.status!=="pending")throw Error("Unknown pending proposal");
+      const proposal=row.payload as Proposal;if(proposal.id!==id||proposal.revision!==this.revision())throw Error("Stale proposal");
+      const change=parseChange(proposal.change);
+      if(change.kind==="outline"){
+        this.db.prepare("INSERT INTO plan_versions(payload,created) VALUES(?,?)").run(JSON.stringify(this.plan()),Date.now());
+        this.setSetting("outline-v1",JSON.stringify(change.nodes));
+      }else if(change.kind==="entities")this.setSetting("entities",JSON.stringify(change.entities));
+      else for(const d of change.documents){
+        this.db.prepare("INSERT INTO documents(id,title,body,required,status,category,effective_chapter) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,body=excluded.body,required=excluded.required,status=excluded.status,category=excluded.category,effective_chapter=excluded.effective_chapter").run(d.id,d.title,d.body,Number(d.required),d.status,d.category,d.effectiveChapter);
+        this.index(d.id,d.title+"\n"+d.body);
+      }
+      this.setProposalStatus(id,"accepted");this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");
+    }catch(e){this.db.exec("ROLLBACK");throw e;}
+  }
   pendingProposals(){return this.db.prepare("SELECT id,payload FROM proposals WHERE status='pending' ORDER BY rowid DESC LIMIT 100").all().map(r=>({id:String(r.id),payload:JSON.parse(String(r.payload))}));}
   chapterCount(){return Number(this.db.prepare("SELECT COUNT(*) AS n FROM chapters").get()!.n);}
   volumes():Volume[]{const s=this.getSetting("volumes");return s?parseVolumes(JSON.parse(s)):[];}
