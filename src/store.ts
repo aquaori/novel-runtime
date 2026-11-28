@@ -111,6 +111,40 @@ export class NovelStore {
       this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");
     }catch(e){this.db.exec("ROLLBACK");throw e;}
   }
+  historicalContext(number:number):ContextRecord[]{
+    if(!Number.isSafeInteger(number)||number<1||number>this.chapterCount())throw Error("Unknown historical chapter");
+    const records:ContextRecord[]=[];
+    for(const d of this.documents())if(d.status==="canonical"&&knowledgeAvailable(d,number-1)&&d.required)records.push({id:d.id,source:"document:"+d.id,text:d.title+"\n"+d.body,required:true,score:100,layer:"rules"});
+    for(let n=Math.max(1,number-2);n<number;n++){const c=this.chapter(n)!;records.push({id:"chapter:"+n,source:"chapter:"+n,text:c.title+"\n"+c.body,required:true,score:50,layer:"recent"});}
+    const latest=new Map<string,NarrativeEvent>();for(const e of this.events())if(e.chapter<number)latest.set(JSON.stringify([e.entityId,eventKey(e)]),e);
+    for(const e of latest.values())records.push({id:"state:"+e.id,source:"chapter:"+e.chapter,text:JSON.stringify(e),required:false,score:20,layer:"state"});
+    return records;
+  }
+  validateBackfill(c:Candidate){
+    const original=this.chapter(c.chapter.number);
+    if(!original||original.title!==c.chapter.title||original.body!==c.chapter.body||c.expectedRevision!==this.revision())throw Error("Historical manuscript or revision changed");
+    const history=this.events(),number=c.chapter.number;
+    if(history.some(e=>e.chapter===number))throw Error("Chapter already has confirmed events; use a branch for corrections");
+    const proposed=c.events.map(e=>{
+      if(e.status!=="draft"||e.chapter!==number||e.source.chapterId!==String(number)||!e.source.quote||!original.body.includes(e.source.quote))throw Error("Invalid historical evidence");
+      return {...e,status:"canonical" as const};
+    });
+    const before=history.filter(e=>e.chapter<number);
+    const violations=checkConstraints(before,proposed,this.constraints());if(violations.length)throw Error(violations.map(v=>v.message).join("; "));
+    projectNarrative([...history,...proposed].sort((a,b)=>a.chapter-b.chapter));
+    return proposed;
+  }
+  commitBackfill(c:Candidate,approved:boolean){
+    if(approved!==true)throw Error("Author approval required");
+    if(!c.events.length)throw Error("No historical events to commit");
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      const accepted=this.validateBackfill(c);
+      for(const e of accepted)this.db.prepare("INSERT INTO events VALUES(?,?,?)").run(e.id,e.chapter,JSON.stringify(e));
+      this.db.exec("DELETE FROM latest_events");for(const e of this.events())this.projectEvent(e);
+      this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");
+    }catch(e){this.db.exec("ROLLBACK");throw e;}
+  }
   recoverJob(id:string){
     const job=this.job(id);
     if(!job||!["failed","pending","running"].includes(job.status))throw Error("No interrupted job");

@@ -48,7 +48,7 @@ function handler(name:string,fn:(arg:any)=>unknown){
 function provider(model:string):ModelProvider{
  if(demo){return {async generate(req){if(req.instructions.includes("提取本章"))return "[]";if(req.instructions.includes("审稿"))return "示例审稿：已完成。";if(req.instructions.includes("拟定"))return "她回到家，发现一盏灯。";return "她推开门，屋里的灯还亮着。";}};}
  if(!catalog.has(model))throw new Error("Choose a model from the current account catalog");
- return new ResponsesProvider(access,model,fetch,controller?.signal,text=>{if(stage==="write"&&!win.isDestroyed())win.webContents.send("novel:delta",text);},u=>store.recordUsage(store.getSetting("current-job"),stage,model,u));
+ return new ResponsesProvider(access,model,fetch,controller?.signal,text=>{if(stage==="write"&&!win.isDestroyed())win.webContents.send("novel:delta",text);},u=>store.recordUsage(stage==="benchmark"||stage==="historical-extract"?undefined:store.getSetting("current-job"),stage,model,u));
 }
 function validateModel(model:unknown){return requireString(model,200);}
 async function semantic(query:string){const cfg=projectConfig();if(!cfg.embeddingModel)return [];return store.semanticContext(query,cfg.recentChapters,new OllamaEmbedding(cfg.embeddingModel),controller?.signal);}
@@ -165,6 +165,21 @@ if(instance)app.whenReady().then(()=>{
   const id=store.getSetting("current-job"),job=id?store.job(id):undefined;
   if(!id||!job||!["running","failed","pending"].includes(job.status))throw new Error("No resumable task");
   const input=job.input as TaskInput;if(input.accountId&&input.accountId!==accountId())throw new Error("Reconnect the original account to resume");return runTask(store,id,provider(validateModel(input.model)),progress);
+ });
+ handler("novel:backfill",async a=>{
+ const number=a.number,c=store.chapter(number);
+ if(!c||!Number.isSafeInteger(number)||number<1)throw Error("Unknown chapter");
+ if(store.events().some(e=>e.chapter===number))throw Error("Chapter already has confirmed state");
+ const cfg=projectConfig(),compiled=compileContext(store.historicalContext(number),cfg.contextBudget,cfg.tokenBudget);
+ progress("historical-extract");
+ const candidate=await prepareCandidate(new BudgetProvider(provider(validateModel(a.model)),cfg.requestBudget??48000),c,store.revision(),compiled.text);
+ store.validateBackfill(candidate);
+ return candidate;
+ });
+ handler("novel:backfillCommit",a=>{
+  // Renderer proposes events; all evidence, revision and later state preconditions are checked again.
+  const c=a.candidate as Candidate;if(!c||!Array.isArray(c.events)||c.events.length>100)throw Error("Invalid candidate");
+  store.commitBackfill(c,a.approved===true);return true;
  });
  handler("novel:benchmark",async a=>{
   const model=validateModel(a.model),mode=a.mode as BenchMode,task=benchmarkTasks.find(t=>t.id===a.task);
