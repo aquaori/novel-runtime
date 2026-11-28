@@ -16,7 +16,8 @@ export function projectNarrative(events: readonly NarrativeEvent[], throughChapt
   const seen = new Set<string>();
   let previous = 0;
   for (const e of events) {
-    if (seen.has(e.id) || !e.id || !Number.isSafeInteger(e.chapter) || e.chapter < 1 || e.chapter < previous || !e.source.chapterId || !e.source.quote || !e.entityId || !e.field) throw new Error("Invalid event: "+e.id);
+    const valid=(x:unknown,max:number)=>typeof x==="string"&&x.trim().length>0&&x.length<=max;
+    if (!e||seen.has(e.id)||!valid(e.id,100)||!Number.isSafeInteger(e.chapter)||e.chapter<1||e.chapter<previous||!valid(e.source?.chapterId,200)||!valid(e.source?.quote,10000)||!valid(e.entityId,200)||!valid(e.field,200)||typeof e.value!=="string"||e.value.length>10000||e.previousValue!==undefined&&(typeof e.previousValue!=="string"||e.previousValue.length>10000)||!["canonical","draft","proposed","rejected"].includes(e.status)||e.kind!==undefined&&!eventKinds.includes(e.kind))throw new Error("Invalid event: "+e?.id);
     seen.add(e.id); previous=e.chapter;
     if (e.status !== "canonical" || e.chapter > throughChapter) continue;
     const entity = state.get(e.entityId) ?? new Map<string,string>();

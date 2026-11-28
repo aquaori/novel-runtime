@@ -72,7 +72,7 @@ export function makeChapterPipeline(provider:ModelProvider,history:readonly Narr
  const review=await provider.generate({instructions:structuredReviewPrompt+rules,context});
  return {review,report:parseReview(review,s.chapter.body)};
  }))
- .addNode("repairChapter",async s=>{
+ .addNode("repairChapter",s=>once("repair-final",async()=>{
   let chapter=s.chapter,review=s.review,report=s.report??parseReview(review,chapter.body);
   for(let i=0;i<(profile==="quick"?0:(config.autoRevision??0));i++){
    const issues=report.issues.filter(x=>x.severity==="major");
@@ -87,7 +87,7 @@ export function makeChapterPipeline(provider:ModelProvider,history:readonly Narr
    chapter={...chapter,body:next};review=audit;report=result;
   }
   return {chapter,review,report};
- })
+ }))
  .addNode("extractEvents",s=>once("extract",async()=>{const candidate=await prepareCandidate(provider,s.chapter,s.revision,s.context);return {candidate,findings:auditCandidate(candidate,history,config.minChars,config.maxChars,rules)};}))
  .addEdge(START,"compileContext").addEdge("compileContext","planChapter").addEdge("planChapter","writeChapter").addEdge("writeChapter","reviewChapter").addEdge("reviewChapter","repairChapter").addEdge("repairChapter","extractEvents").addEdge("extractEvents",END).compile();
 }

@@ -171,8 +171,8 @@ export class NovelStore {
   }
   getSetting(key:string):string|undefined{const r=this.db.prepare("SELECT value FROM settings WHERE key=?").get(key);return r?String(r.value):undefined;}
   setSetting(key:string,value:string){this.db.prepare("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key,value);}
-  beginJob(id:string,input:unknown){
-    this.db.prepare("INSERT INTO jobs VALUES(?,?,?,?)").run(id,JSON.stringify(input),"pending","{}");
+  beginJob(id:string,input:unknown,activate=false){
+    this.db.exec("BEGIN IMMEDIATE");try{this.db.prepare("INSERT INTO jobs VALUES(?,?,?,?)").run(id,JSON.stringify(input),"pending","{}");if(activate)this.setSetting("current-job",id);this.db.exec("COMMIT");}catch(e){this.db.exec("ROLLBACK");throw e;}
   }
   job(id:string):{id:string;input:unknown;status:string;stages:Record<string,unknown>}|undefined{
     const r=this.db.prepare("SELECT * FROM jobs WHERE id=?").get(id);
@@ -272,7 +272,7 @@ export class NovelStore {
   recoverJob(id:string){
     const job=this.job(id);
     if(!job||!["failed","pending","running"].includes(job.status))throw Error("No interrupted job");
-    const write=job.stages.write as {chapter?:Chapter}|undefined,c=write?.chapter;
+    const write=(job.stages["repair-final"]??job.stages.write) as {chapter?:Chapter}|undefined,c=write?.chapter;
     if(!c||typeof c.body!=="string"||!c.body.trim()||c.number!==this.chapterCount()+1)throw Error("No recoverable manuscript");
     this.db.exec("BEGIN IMMEDIATE");try{
       this.saveWorkingCopy(c.title,c.body,c.number);this.setJobStatus(id,"discarded");this.db.exec("COMMIT");return c;
@@ -435,7 +435,7 @@ export class NovelStore {
       target.setSetting("forked-at",String(through));
     }finally{target.close();}
   }
-  saveDraft(id:string,candidate:Candidate){
+  saveDraft(id:string,candidate:Candidate,jobId?:string){
    if(!id)throw new Error("Missing draft ID");
    const payload=JSON.stringify(candidate);
    this.db.exec("BEGIN IMMEDIATE");
@@ -447,6 +447,7 @@ export class NovelStore {
       this.db.prepare("DELETE FROM draft_versions WHERE chapter=? AND id NOT IN (SELECT id FROM draft_versions WHERE chapter=? ORDER BY id DESC LIMIT 50)").run(candidate.chapter.number,candidate.chapter.number);
       this.clearWorkingCopy();
     }
+    if(jobId)this.setJobStatus(jobId,"awaiting_approval");
     this.db.exec("COMMIT");
    }catch(e){this.db.exec("ROLLBACK");throw e;}
   }

@@ -21,8 +21,7 @@ export function startTask(store:NovelStore,input:TaskInput,modules=baseline,sema
  const config=raw?parseProjectConfig(JSON.parse(raw)):defaultConfig;
  const records=assembleChapterRecords(store,input.query,input.goal,config,semantic);
  const frozen:FrozenTask={...input,goal:input.goal+"\n本章正文目标汉字数："+config.minChars+"–"+config.maxChars,revision:store.revision(),number:store.chapterCount()+1,records,modules,config,resolvedProfile:chooseProfile(input.profile,[input.scene,...(input.extraScenes??[])])};
- store.beginJob(id,frozen);
- store.setSetting("current-job",id);
+ store.beginJob(id,frozen,true);
  return id;
 }
 export function assembleChapterRecords(store:NovelStore,query:string,goal:string,config:ProjectConfig,semantic:ContextRecord[]=[]){
@@ -45,8 +44,7 @@ export async function runTask(store:NovelStore,id:string,provider:ModelProvider,
    const graph=makeChapterPipeline(new BudgetProvider(provider,input.config.requestBudget??48000),store.events(),input.modules,{read:name=>{onStage?.(name);return store.job(id)?.stages[name];},write:(name,value)=>store.stage(id,name,value)},input.config,store.constraints(),input.resolvedProfile??"standard");
    const result=await graph.invoke({records:input.records,budget:input.config.contextBudget,scene:input.scene,extraScenes:input.extraScenes??[],goal:input.goal,chapter:{number:input.number,title:input.title,body:""},revision:input.revision});
    const candidate={...result.candidate,review:result.review,included:result.included,trace:result.trace,estimatedTokens:result.estimatedTokens,report:result.report};
-   store.saveDraft("current",candidate);
-   store.setJobStatus(id,"awaiting_approval");
+   store.saveDraft("current",candidate,id);
    return {candidate,review:result.review,included:result.included,findings:result.findings};
  }catch(e){store.setJobStatus(id,"failed");throw e;}
 }

@@ -34,6 +34,8 @@ export function currentPlan(nodes:PlanNode[],chapter:number){
 export function planImpact(before:PlanNode[],after:PlanNode[],written:number){
  const old=new Map(before.map(n=>[n.id,n])),next=new Map(after.map(n=>[n.id,n]));
  const changed=new Set([...new Set([...old.keys(),...next.keys()])].filter(id=>JSON.stringify(old.get(id))!==JSON.stringify(next.get(id))));
+ const parents=new Set([...before,...after].filter(n=>n.level==="scene").map(n=>n.parent));
+ for(const parent of parents){const a=before.filter(n=>n.level==="scene"&&n.parent===parent).map(n=>n.id),b=after.filter(n=>n.level==="scene"&&n.parent===parent).map(n=>n.id);if(JSON.stringify(a)!==JSON.stringify(b))for(const id of [...a,...b])changed.add(id);}
  const affected=new Set(changed);let grew=true;
  while(grew){grew=false;for(const n of [...before,...after])if(!affected.has(n.id)&&(n.parent&&affected.has(n.parent)||n.dependsOn.some(d=>affected.has(d)))){affected.add(n.id);grew=true;}}
  const ranges=[...affected].flatMap(id=>[old.get(id),next.get(id)].filter((n):n is PlanNode=>!!n)).map(n=>({start:n.start,end:n.end}));
