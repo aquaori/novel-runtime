@@ -7,6 +7,7 @@ import {checkConstraints,validateConstraints,type Constraint} from "./constraint
 import {parseVolumes,type Volume} from "./library.js";
 import {cosine,unitVector,type EmbeddingProvider} from "./semantic.js";
 import {parseKnowledgeMeta,knowledgeAvailable,knowledgeLabel,type KnowledgeMeta} from "./knowledge.js";
+import {parsePlan,planImpact,type PlanNode} from "./planner.js";
 
 export interface WorkingCopy {number:number;title:string;body:string;revision:number;updatedAt:number;}
 export interface Chapter { number: number; title: string; body: string; }
@@ -32,6 +33,10 @@ export class NovelStore {
       CREATE TABLE IF NOT EXISTS chunks (id INTEGER PRIMARY KEY, parent TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, text TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS chunks_parent ON chunks(parent);
       CREATE VIRTUAL TABLE IF NOT EXISTS chunk_search USING fts5(terms);
+      CREATE TABLE IF NOT EXISTS plan_versions (id INTEGER PRIMARY KEY, payload TEXT NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS canon_versions (id INTEGER PRIMARY KEY, chapter INTEGER NOT NULL, payload TEXT NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS copilot_messages (id INTEGER PRIMARY KEY, role TEXT NOT NULL, content TEXT NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS proposals (id TEXT PRIMARY KEY, payload TEXT NOT NULL, status TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS embeddings (chunk INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE, model TEXT NOT NULL, vector TEXT NOT NULL, PRIMARY KEY(chunk,model));
     `);
     const columns=new Set(this.db.prepare("PRAGMA table_info(documents)").all().map(c=>String(c.name)));
@@ -56,6 +61,25 @@ export class NovelStore {
   private documentMeta(r:Record<string,unknown>):KnowledgeMeta{return parseKnowledgeMeta({status:r.status,category:r.category,effectiveChapter:Number(r.effective_chapter)});}
   documentList(){return this.db.prepare("SELECT id,title,required,status,category,effective_chapter,length(body) AS chars FROM documents ORDER BY id").all().map(r=>({id:String(r.id),title:String(r.title),required:Boolean(r.required),chars:Number(r.chars),...this.documentMeta(r)}));}
   document(id:string){const r=this.db.prepare("SELECT * FROM documents WHERE id=?").get(id);return r?{id:String(r.id),title:String(r.title),body:String(r.body),required:Boolean(r.required),...this.documentMeta(r)}:undefined;}
+  plan():PlanNode[]{const raw=this.getSetting("outline-v1");return raw?parsePlan(JSON.parse(raw)):[];}
+  planVersions(){return this.db.prepare("SELECT id,payload,created FROM plan_versions ORDER BY id DESC LIMIT 50").all().map(r=>({id:Number(r.id),nodes:JSON.parse(String(r.payload)) as PlanNode[],created:Number(r.created)}));}
+  setPlan(raw:unknown,expectedRevision:number,approved:boolean){
+    if(!approved)throw Error("Author approval required");
+    const nodes=parsePlan(raw);
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      if(this.revision()!==expectedRevision)throw Error("Stale outline proposal");
+      const before=this.plan(),impact=planImpact(before,nodes,this.chapterCount());
+      this.db.prepare("INSERT INTO plan_versions(payload,created) VALUES(?,?)").run(JSON.stringify(before),Date.now());
+      this.setSetting("outline-v1",JSON.stringify(nodes));this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");return impact;
+    }catch(e){this.db.exec("ROLLBACK");throw e;}
+  }
+  copilotMessages(){return this.db.prepare("SELECT id,role,content,created FROM copilot_messages ORDER BY id DESC LIMIT 100").all().reverse().map(r=>({id:Number(r.id),role:String(r.role),content:String(r.content),created:Number(r.created)}));}
+  appendCopilot(role:"user"|"assistant",content:string){if(!content.trim()||content.length>100000)throw Error("Invalid message");this.db.prepare("INSERT INTO copilot_messages(role,content,created) VALUES(?,?,?)").run(role,content,Date.now());}
+  saveProposal(id:string,payload:unknown){this.db.prepare("INSERT INTO proposals VALUES(?,?,?)").run(id,JSON.stringify(payload),"pending");}
+  proposal(id:string){const row=this.db.prepare("SELECT payload,status FROM proposals WHERE id=?").get(id);return row?{payload:JSON.parse(String(row.payload)),status:String(row.status)}:undefined;}
+  setProposalStatus(id:string,status:"accepted"|"rejected"){const r=this.db.prepare("UPDATE proposals SET status=? WHERE id=? AND status='pending'").run(status,id);if(!r.changes)throw Error("Proposal not pending");}
+  pendingProposals(){return this.db.prepare("SELECT id,payload FROM proposals WHERE status='pending' ORDER BY rowid DESC LIMIT 100").all().map(r=>({id:String(r.id),payload:JSON.parse(String(r.payload))}));}
   chapterCount(){return Number(this.db.prepare("SELECT COUNT(*) AS n FROM chapters").get()!.n);}
   volumes():Volume[]{const s=this.getSetting("volumes");return s?parseVolumes(JSON.parse(s)):[];}
   setVolumes(raw:unknown){const v=parseVolumes(raw);this.db.exec("BEGIN IMMEDIATE");try{this.setSetting("volumes",JSON.stringify(v));this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");}catch(e){this.db.exec("ROLLBACK");throw e;}}
@@ -298,7 +322,7 @@ export class NovelStore {
     try{
       if(target.chapters().length||target.documents().length||target.revision()!==0)throw new Error("Fork target not empty");
       for(const doc of this.documents())if(doc.status!=="canonical"||doc.effectiveChapter<=through)target.putDocument(doc.id,doc.title,doc.body,doc.required,doc);
-      for(const key of ["skill-modules","skill-root","project-config","entities","volumes"]){const value=this.getSetting(key);if(value!==undefined)target.setSetting(key,value);}
+      for(const key of ["skill-modules","skill-root","project-config","entities","volumes","outline-v1"]){const value=this.getSetting(key);if(value!==undefined)target.setSetting(key,value);}
       for(const chapter of chapters.filter(c=>c.number<=through)){
         target.saveDraft("fork",{chapter,events:events.filter(e=>e.chapter===chapter.number).map(e=>({...e,status:"draft"})),expectedRevision:target.revision()});
         target.commit("fork",true);
