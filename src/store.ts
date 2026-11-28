@@ -4,7 +4,9 @@ import { projectNarrative, eventKey, type NarrativeEvent } from "./narrative.js"
 import type { ContextRecord } from "./context.js";
 import {rankRecords,expandQuery,validateEntities,type EntityLink} from "./retrieval.js";
 import {checkConstraints,validateConstraints,type Constraint} from "./constraints.js";
+import {parseVolumes,type Volume} from "./library.js";
 
+export interface WorkingCopy {number:number;title:string;body:string;revision:number;updatedAt:number;}
 export interface Chapter { number: number; title: string; body: string; }
 export interface Candidate { chapter: Chapter; events: NarrativeEvent[]; expectedRevision: number; review?:string; included?:string[]; trace?:import("./context.js").CompiledContext["trace"]; estimatedTokens?:number; report?:import("./review.js").ReviewReport; }
 export class NovelStore {
@@ -23,12 +25,42 @@ export class NovelStore {
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS latest_events (entity TEXT NOT NULL, field TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(entity,field));
       CREATE INDEX IF NOT EXISTS events_chapter ON events(chapter);
+      CREATE TABLE IF NOT EXISTS draft_versions (id INTEGER PRIMARY KEY, chapter INTEGER NOT NULL, payload TEXT NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS model_usage (id INTEGER PRIMARY KEY, job TEXT, stage TEXT, model TEXT, input INTEGER, output INTEGER, total INTEGER, at INTEGER);
     `);
     if(this.getSetting("latest-events-v1")!=="ready"){
       this.db.exec("BEGIN IMMEDIATE");try{this.db.exec("DELETE FROM latest_events");for(const e of this.events())this.projectEvent(e);this.setSetting("latest-events-v1","ready");this.db.exec("COMMIT");}catch(e){this.db.exec("ROLLBACK");this.db.close();throw e;}
     }
   }
   close(){this.db.close();}
+  chapterCount(){return Number(this.db.prepare("SELECT COUNT(*) AS n FROM chapters").get()!.n);}
+  volumes():Volume[]{const s=this.getSetting("volumes");return s?parseVolumes(JSON.parse(s)):[];}
+  setVolumes(raw:unknown){const v=parseVolumes(raw);this.setSetting("volumes",JSON.stringify(v));}
+  workingCopy():WorkingCopy|undefined{const s=this.getSetting("working-copy");return s?JSON.parse(s):undefined;}
+  saveWorkingCopy(title:string,body:string,number:number){
+   if(number!==this.chapterCount()+1||typeof title!=="string"||title.length>500||typeof body!=="string"||body.length>1000000)throw Error("Stale working copy");
+   this.setSetting("working-copy",JSON.stringify({number,title,body,revision:this.revision(),updatedAt:Date.now()}));
+  }
+  clearWorkingCopy(){this.db.prepare("DELETE FROM settings WHERE key='working-copy'").run();}
+  versions(chapter:number){return this.db.prepare("SELECT id,payload,created FROM draft_versions WHERE chapter=? ORDER BY id DESC LIMIT 50").all(chapter).map(r=>({id:Number(r.id),candidate:JSON.parse(String(r.payload)) as Candidate,created:Number(r.created)}));}
+  recordUsage(job:string|undefined,stage:string,model:string,u:{inputTokens:number;outputTokens:number;totalTokens:number}){
+   this.db.prepare("INSERT INTO model_usage(job,stage,model,input,output,total,at) VALUES(?,?,?,?,?,?,?)").run(job??null,stage,model,u.inputTokens,u.outputTokens,u.totalTokens,Date.now());
+  }
+  usage(job?:string){return this.db.prepare("SELECT stage,model,SUM(input) AS input,SUM(output) AS output,SUM(total) AS total,COUNT(*) AS calls FROM model_usage WHERE (? IS NULL OR job=?) GROUP BY stage,model").all(job??null,job??null);}
+  importChapters(items:{title:string;body:string}[],approved:boolean){
+   if(!approved||!Array.isArray(items)||!items.length||items.length>1000)throw Error("Confirm chapter import");
+   const active=this.getSetting("current-job"),job=active?this.job(active):undefined;
+   if(this.loadDraft("current")||this.workingCopy()?.body||job&&["pending","running","failed","awaiting_approval"].includes(job.status))throw Error("Finish or discard current draft before import");
+   this.db.exec("BEGIN IMMEDIATE");
+   try{
+    let number=this.chapterCount();
+    for(const c of items){
+     if(typeof c.title!=="string"||!c.title.trim()||c.title.length>500||typeof c.body!=="string"||!c.body.trim()||c.body.length>1000000)throw Error("Invalid imported chapter");
+     number++;this.db.prepare("INSERT INTO chapters VALUES(?,?,?,?)").run(number,c.title,c.body,createHash("sha256").update(c.body).digest("hex"));this.index("chapter:"+number,c.title+"\n"+c.body);
+    }
+    this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");
+   }catch(e){this.db.exec("ROLLBACK");throw e;}
+  }
   getSetting(key:string):string|undefined{const r=this.db.prepare("SELECT value FROM settings WHERE key=?").get(key);return r?String(r.value):undefined;}
   setSetting(key:string,value:string){this.db.prepare("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key,value);}
   beginJob(id:string,input:unknown){
@@ -56,7 +88,7 @@ export class NovelStore {
     }catch(e){this.db.exec("ROLLBACK");throw e;}
   }
   discardDraft(id:string,jobId?:string){
-    this.db.exec("BEGIN IMMEDIATE");try{this.db.prepare("DELETE FROM drafts WHERE id=?").run(id);if(jobId)this.setJobStatus(jobId,"discarded");this.db.exec("COMMIT");}catch(e){this.db.exec("ROLLBACK");throw e;}
+    this.db.exec("BEGIN IMMEDIATE");try{this.db.prepare("DELETE FROM drafts WHERE id=?").run(id);if(id==="current")this.clearWorkingCopy();if(jobId)this.setJobStatus(jobId,"discarded");this.db.exec("COMMIT");}catch(e){this.db.exec("ROLLBACK");throw e;}
   }
   revision(){return Number(this.db.prepare("SELECT revision FROM meta WHERE id=1").get()!.revision);}
   chapters(): Chapter[] {return this.db.prepare("SELECT number,title,body FROM chapters ORDER BY number").all().map(r=>({number:Number(r.number),title:String(r.title),body:String(r.body)}));}
@@ -73,7 +105,7 @@ export class NovelStore {
   setConstraints(raw:unknown){const rules=validateConstraints(raw);this.db.exec("BEGIN IMMEDIATE");try{this.setSetting("constraints",JSON.stringify(rules));this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");}catch(e){this.db.exec("ROLLBACK");throw e;}}
 
   putDocument(id:string,title:string,body:string,required=false){
-    if(!id || (id.startsWith("chapter:") || id.startsWith("state:") || id==="runtime-project-config") || !title || !body.trim()) throw new Error("Invalid document");
+    if(!id || (id.startsWith("chapter:") || id.startsWith("state:") || id.startsWith("runtime-")) || !title || !body.trim()) throw new Error("Invalid document");
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db.prepare("INSERT INTO documents VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,body=excluded.body,required=excluded.required").run(id,title,body,Number(required));
@@ -142,7 +174,21 @@ export class NovelStore {
       target.setSetting("forked-at",String(through));
     }finally{target.close();}
   }
-  saveDraft(id:string,candidate:Candidate){if(!id)throw new Error("Missing draft ID");this.db.prepare("INSERT INTO drafts VALUES(?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload").run(id,JSON.stringify(candidate));}
+  saveDraft(id:string,candidate:Candidate){
+   if(!id)throw new Error("Missing draft ID");
+   const payload=JSON.stringify(candidate);
+   this.db.exec("BEGIN IMMEDIATE");
+   try{
+    this.db.prepare("INSERT INTO drafts VALUES(?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload").run(id,payload);
+    if(id==="current"){
+      const last=this.db.prepare("SELECT payload FROM draft_versions WHERE chapter=? ORDER BY id DESC LIMIT 1").get(candidate.chapter.number);
+      if(last?.payload!==payload)this.db.prepare("INSERT INTO draft_versions(chapter,payload,created) VALUES(?,?,?)").run(candidate.chapter.number,payload,Date.now());
+      this.db.prepare("DELETE FROM draft_versions WHERE chapter=? AND id NOT IN (SELECT id FROM draft_versions WHERE chapter=? ORDER BY id DESC LIMIT 50)").run(candidate.chapter.number,candidate.chapter.number);
+      this.clearWorkingCopy();
+    }
+    this.db.exec("COMMIT");
+   }catch(e){this.db.exec("ROLLBACK");throw e;}
+  }
   loadDraft(id:string):Candidate|undefined{const r=this.db.prepare("SELECT payload FROM drafts WHERE id=?").get(id);return r?JSON.parse(String(r.payload)):undefined;}
   commit(id:string,approved:boolean,jobId?:string){
     if(approved!==true)throw new Error("Author approval required");
@@ -163,6 +209,7 @@ export class NovelStore {
       for(const e of accepted){this.db.prepare("INSERT INTO events VALUES(?,?,?)").run(e.id,e.chapter,JSON.stringify(e));this.projectEvent(e);}
       this.index("chapter:"+chapter.number,chapter.title+"\n"+chapter.body);
       this.db.prepare("DELETE FROM drafts WHERE id=?").run(id);
+      if(id==="current")this.clearWorkingCopy();
       if(jobId)this.setJobStatus(jobId,"committed");
       this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");
     }catch(e){this.db.exec("ROLLBACK");throw e;}

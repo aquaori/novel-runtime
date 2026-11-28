@@ -1,11 +1,14 @@
 import {NovelStore,type Chapter} from "./store.js";
 import {parseProjectConfig,defaultConfig,type ProjectConfig} from "./project-config.js";
 import {eventKinds,projectNarrative,type NarrativeEvent} from "./narrative.js";
+import {validateEntities,type EntityLink} from "./retrieval.js";
+import {validateConstraints,type Constraint} from "./constraints.js";
+import {parseVolumes,type Volume} from "./library.js";
 type Document={id:string;title:string;body:string;required:boolean};
-export interface ProjectBackup {format:"novel-runtime/project-v1";config:ProjectConfig;chapters:Chapter[];events:NarrativeEvent[];documents:Document[];}
+export interface ProjectBackup {format:"novel-runtime/project-v1";config:ProjectConfig;chapters:Chapter[];events:NarrativeEvent[];documents:Document[];entities?:EntityLink[];constraints?:Constraint[];volumes?:Volume[];}
 export function exportProject(store:NovelStore):ProjectBackup{
  const raw=store.getSetting("project-config");
- return {format:"novel-runtime/project-v1",config:raw?parseProjectConfig(JSON.parse(raw)):defaultConfig,chapters:store.chapters(),events:store.events(),documents:store.documents()};
+ return {format:"novel-runtime/project-v1",config:raw?parseProjectConfig(JSON.parse(raw)):defaultConfig,chapters:store.chapters(),events:store.events(),documents:store.documents(),entities:store.entities(),constraints:store.constraints(),volumes:store.volumes()};
 }
 function record(x:unknown):Record<string,unknown>{if(!x||typeof x!=="object"||Array.isArray(x))throw Error("Invalid backup record");return x as Record<string,unknown>;}
 function str(x:unknown,max:number){if(typeof x!=="string"||!x.trim()||x.length>max)throw Error("Invalid backup string");return x;}
@@ -15,7 +18,7 @@ export function parseBackup(raw:unknown):ProjectBackup{
  const config=parseProjectConfig(r.config);
  const chapters=list(r.chapters,100000).map((x,i)=>{const c=record(x);if(c.number!==i+1)throw Error("Non-contiguous chapter numbers");return {number:i+1,title:str(c.title,500),body:str(c.body,1000000)};});
  const seen=new Set<string>();
- const documents=list(r.documents,100000).map(x=>{const d=record(x),id=str(d.id,200);if(seen.has(id)||id.startsWith("chapter:")||id.startsWith("state:")||id==="runtime-project-config"||typeof d.required!=="boolean")throw Error("Invalid document ID");seen.add(id);return {id,title:str(d.title,500),body:str(d.body,1000000),required:d.required};});
+ const documents=list(r.documents,100000).map(x=>{const d=record(x),id=str(d.id,200);if(seen.has(id)||id.startsWith("chapter:")||id.startsWith("state:")||id.startsWith("runtime-")||typeof d.required!=="boolean")throw Error("Invalid document ID");seen.add(id);return {id,title:str(d.title,500),body:str(d.body,1000000),required:d.required};});
  const events=list(r.events,1000000).map(x=>{
   const e=record(x),source=record(e.source),chapter=Number(e.chapter);
   if(e.status!=="canonical"||!Number.isSafeInteger(chapter)||chapter<1||chapter>chapters.length||e.chapter!==chapter||source.chapterId!==String(chapter))throw Error("Invalid backup event");
@@ -25,7 +28,7 @@ export function parseBackup(raw:unknown):ProjectBackup{
   return {id:str(e.id,100),chapter,entityId:str(e.entityId,200),field:str(e.field,200),value:e.value,kind:e.kind as NarrativeEvent["kind"],previousValue:e.previousValue as string|undefined,source:{chapterId:String(chapter),quote},status:"canonical" as const};
  });
  projectNarrative(events);
- return {format:"novel-runtime/project-v1",config,chapters,events,documents};
+ return {format:"novel-runtime/project-v1",config,chapters,events,documents,entities:validateEntities(r.entities??[]),constraints:validateConstraints(r.constraints??[]),volumes:parseVolumes(r.volumes??[])};
 }
 // Caller must use a fresh branch file and remove it if restoration fails.
 export function restoreProject(store:NovelStore,raw:unknown){
@@ -35,4 +38,5 @@ export function restoreProject(store:NovelStore,raw:unknown){
  for(const d of p.documents)store.putDocument(d.id,d.title,d.body,d.required);
  const groups=new Map<number,NarrativeEvent[]>();for(const e of p.events){const group=groups.get(e.chapter)??[];group.push({...e,status:"draft"});groups.set(e.chapter,group);}
  for(const chapter of p.chapters){store.saveDraft("restore",{chapter,events:groups.get(chapter.number)??[],expectedRevision:store.revision()});store.commit("restore",true);}
+ store.setEntities(p.entities??[]);store.setConstraints(p.constraints??[]);store.setVolumes(p.volumes??[]);
 }
