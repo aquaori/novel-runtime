@@ -18,12 +18,14 @@ import {compileContext} from "../src/context.js";
 import type {Scene} from "../src/skills.js";
 import {exportProject,restoreProject} from "../src/project-backup.js";
 import {auditCandidate} from "../src/audit.js";
+import {ProjectLibrary,parseImportedChapter} from "../src/library.js";
+import {applyEdits,parseReview,structuredReviewPrompt} from "../src/review.js";
 const dir=dirname(fileURLToPath(import.meta.url));
 let store:NovelStore,win:BrowserWindow,session:Session|undefined,hostId:string, busy=false;
 let credentials:string;
 let vault:AccountVault={profiles:[]};
 let modules:SkillModule[]=baseline;
-let root:string, branch="main", controller:AbortController|undefined;
+let root:string, projectRoot:string, library:ProjectLibrary, project="legacy", branch="main", controller:AbortController|undefined;
 const demo=process.argv.includes("--demo");
 let catalog=new Set<string>();
 let stage="";
@@ -43,21 +45,23 @@ function handler(name:string,fn:(arg:any)=>unknown){
 function provider(model:string):ModelProvider{
  if(demo){return {async generate(req){if(req.instructions.includes("提取本章"))return "[]";if(req.instructions.includes("审稿"))return "示例审稿：已完成。";if(req.instructions.includes("拟定"))return "她回到家，发现一盏灯。";return "她推开门，屋里的灯还亮着。";}};}
  if(!catalog.has(model))throw new Error("Choose a model from the current account catalog");
- return new ResponsesProvider(access,model,fetch,controller?.signal,text=>{if(stage==="write"&&!win.isDestroyed())win.webContents.send("novel:delta",text);});
+ return new ResponsesProvider(access,model,fetch,controller?.signal,text=>{if(stage==="write"&&!win.isDestroyed())win.webContents.send("novel:delta",text);},u=>store.recordUsage(store.getSetting("current-job"),stage,model,u));
 }
 function validateModel(model:unknown){return requireString(model,200);}
 function projectConfig(){const s=store.getSetting("project-config");return s?parseProjectConfig(JSON.parse(s)):defaultConfig;}
-function branchPath(name:string){if(!validBranchName(name))throw new Error("Invalid branch name");return name==="main"?join(root,"novel.sqlite"):join(root,"branches",name+".sqlite");}
-function branchList(){return ["main",...readdirSync(join(root,"branches")).filter(n=>n.endsWith(".sqlite")).map(n=>n.slice(0,-7))];}
+function branchPath(name:string){if(!validBranchName(name))throw new Error("Invalid branch name");return name==="main"?join(projectRoot,"novel.sqlite"):join(projectRoot,"branches",name+".sqlite");}
+function branchList(){return ["main",...readdirSync(join(projectRoot,"branches")).filter(n=>n.endsWith(".sqlite")).map(n=>n.slice(0,-7))];}
 function openBranch(name:string){const next=new NovelStore(branchPath(name));store?.close();store=next;branch=name;const saved=store.getSetting("skill-modules");modules=saved?JSON.parse(saved):baseline;}
+function openProject(id:string){const target=library.path(id);mkdirSync(join(target,"branches"),{recursive:true,mode:0o700});const previous=projectRoot;projectRoot=target;try{openBranch("main");project=id;}catch(e){projectRoot=previous;throw e;}}
+function projects(){return library.ids().map(id=>{const file=join(library.path(id),"title.txt");return {id,title:id==="legacy"?"原始项目":existsSync(file)?readFileSync(file,"utf8"):id};});}
 function progress(s:string){stage=s;if(!win.isDestroyed())win.webContents.send("novel:stage",s);}
 function accountId(){return demo?"demo":session?.clientId;}
 if(demo){const demoRoot=process.env.NOVEL_RUNTIME_TEST_DIR??join(app.getPath("appData"),"Novel Runtime Demo");app.setPath("userData",demoRoot);}
 const instance=app.requestSingleInstanceLock();
 if(!instance)app.quit();
 if(instance)app.whenReady().then(()=>{
- root=app.getPath("userData");mkdirSync(root,{recursive:true,mode:0o700});mkdirSync(join(root,"branches"),{recursive:true,mode:0o700});
- openBranch("main");
+ root=app.getPath("userData");mkdirSync(root,{recursive:true,mode:0o700});library=new ProjectLibrary(root);
+ openProject("legacy");
  const hp=join(root,"host-id");if(existsSync(hp))hostId=readFileSync(hp,"utf8");else{hostId=makeHostId();writeFileSync(hp,hostId,{mode:0o600});}
  credentials=join(root,"credentials.enc");
  if(!demo&&existsSync(credentials)&&safeStorage.isEncryptionAvailable()){try{
@@ -70,7 +74,7 @@ if(instance)app.whenReady().then(()=>{
  win.webContents.on("will-navigate",event=>event.preventDefault());
  handler("novel:status",()=>{
  const jobId=store.getSetting("current-job"),job=jobId?store.job(jobId):undefined;
- return {chapters:store.chapters(),documents:store.documents(),revision:store.revision(),account:demo?"Demo · 无网络":session?.email??(session?"Connected":null),branch,branches:branchList(),config:projectConfig(),demo,accounts:vault.profiles.map(p=>({id:p.registration.clientId,label:(p.registration.email??"ChatGPT")+" · "+p.registration.clientId.slice(-6),connected:!!p.session})),activeAccount:vault.activeId??null,draft:store.loadDraft("current")??null,job:job?{id:job.id,status:job.status,stages:Object.keys(job.stages),model:(job.input as TaskInput).model,review:(job.stages.review as {review?:string}|undefined)?.review,included:(job.stages.context as {included?:string[]}|undefined)?.included}:null,skill:modules.map(m=>m.id)};
+ return {project,projects:projects(),volumes:store.volumes(),working:store.workingCopy()??null,entities:store.entities(),constraints:store.constraints(),latestEvents:store.latestEvents(),usage:store.usage(jobId),findings:store.loadDraft("current")?auditCandidate(store.loadDraft("current")!,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints()):[],chapters:store.chapters(),documents:store.documents(),revision:store.revision(),account:demo?"Demo · 无网络":session?.email??(session?"Connected":null),branch,branches:branchList(),config:projectConfig(),demo,accounts:vault.profiles.map(p=>({id:p.registration.clientId,label:(p.registration.email??"ChatGPT")+" · "+p.registration.clientId.slice(-6),connected:!!p.session})),activeAccount:vault.activeId??null,draft:store.loadDraft("current")??null,job:job?{id:job.id,status:job.status,stages:Object.keys(job.stages),model:(job.input as TaskInput).model,review:(job.stages.review as {review?:string}|undefined)?.review,included:(job.stages.context as {included?:string[]}|undefined)?.included}:null,skill:modules.map(m=>m.id)};
  });
  handler("novel:login",async a=>{
  if(demo)throw new Error("Demo mode");
@@ -92,7 +96,38 @@ if(instance)app.whenReady().then(()=>{
  });
  handler("novel:models",async()=>{const models=demo?[{slug:"demo",name:"本地演示模型"}]:await listModels(await access());catalog=new Set(models.map(m=>m.slug));return models;});
  handler("novel:usage",()=>shell.openExternal("https://chatgpt.com/settings/usage"));
- handler("novel:config",a=>{if(store.loadDraft("current"))throw new Error("Finish current draft first");store.setSetting("project-config",JSON.stringify(parseProjectConfig(a)));return true;});
+ handler("novel:config",a=>{if(store.loadDraft("current"))throw new Error("Finish current draft first");const config=parseProjectConfig(a);store.setSetting("project-config",JSON.stringify(config));if(project!=="legacy"&&branch==="main")writeFileSync(join(projectRoot,"title.txt"),config.title,"utf8");return true;});
+ handler("novel:project",a=>{
+ const id=a.create===true?library.create():requireString(a.id,100);
+ if(a.create===true){
+  const title=requireString(a.title,200).trim();if(!title){rmSync(library.path(id),{recursive:true,force:true});throw Error("Project title required");}
+  const dest=new NovelStore(join(library.path(id),"novel.sqlite"));try{dest.setSetting("project-config",JSON.stringify(parseProjectConfig({title})));}finally{dest.close();}
+  writeFileSync(join(library.path(id),"title.txt"),title,"utf8");
+ }
+ openProject(id);return true;
+ });
+ handler("novel:volumes",a=>{store.setVolumes(a);return true;});
+ handler("novel:entities",a=>{store.setEntities(a);return true;});
+ handler("novel:constraints",a=>{store.setConstraints(a);return true;});
+ handler("novel:inspect",a=>{
+ const conf=projectConfig(),q=requireString(a.query,12000);
+ return compileContext(store.context(q,conf.recentChapters,true),conf.contextBudget,conf.tokenBudget);
+ });
+ handler("novel:versions",a=>{if(!Number.isSafeInteger(a)||a<1)throw Error("Invalid chapter number");return store.versions(a);});
+ handler("novel:history",a=>{if(!Number.isSafeInteger(a)||a<0||a>store.chapterCount())throw Error("Invalid chapter number");return [...store.state(a)].flatMap(([entity,fields])=>[...fields].map(([field,value])=>({entity,field,value})));});
+ handler("novel:working",a=>{
+ if(a.project!==project||a.branch!==branch||a.number!==store.chapterCount()+1)throw Error("Working copy scope changed");
+ store.saveWorkingCopy(requireString(a.title,500),requireString(a.body),a.number);return true;
+ });
+ handler("novel:importChapters",async()=>{
+ const r=await dialog.showOpenDialog(win,{properties:["openFile","multiSelections"],filters:[{name:"Text",extensions:["md","txt"]}]});if(r.canceled)return 0;
+ const items=r.filePaths.slice().sort((a,b)=>basename(a).localeCompare(basename(b),"zh-CN",{numeric:true})).map(path=>{
+ if(statSync(path).size>1000000)throw Error("Chapter file too large");
+ return parseImportedChapter(basename(path).replace(/\.[^.]+$/,""),readFileSync(path,"utf8"));
+ });
+ const decision=await dialog.showMessageBox(win,{type:"warning",buttons:["取消","确认导入"],defaultId:0,cancelId:0,title:"导入正式章节",message:"按文件名自然排序追加 "+items.length+" 章？",detail:items.slice(0,10).map(x=>x.title).join("\n")+"\n导入不会自动提取人物或伏笔状态。"});
+ if(decision.response!==1)return 0;store.importChapters(items,true);return items.length;
+ });
  handler("novel:branch",a=>{const name=requireString(a.name,40);if(a.fork===true){const path=branchPath(name);if(existsSync(path))throw new Error("Branch already exists");try{store.fork(path,a.through);}catch(e){rmSync(path,{force:true});throw e;}}else if(!branchList().includes(name))throw new Error("Unknown branch");openBranch(name);return true;});
  handler("novel:importDocuments",async()=>{const r=await dialog.showOpenDialog(win,{properties:["openFile","multiSelections"],filters:[{name:"Text",extensions:["md","txt"]}]});if(r.canceled)return 0;let count=0;for(const path of r.filePaths){if(statSync(path).size>1000000)throw new Error("Document too large");const title=basename(path);store.putDocument("import-"+randomUUID(),title,readFileSync(path,"utf8"));count++;}return count;});
  ipcMain.handle("novel:cancel",e=>{if(e.sender!==win.webContents||e.senderFrame!==win.webContents.mainFrame)throw new Error("Unauthorized IPC");controller?.abort();return true;});
@@ -128,24 +163,31 @@ if(instance)app.whenReady().then(()=>{
  handler("novel:prepare",async a=>{
   const old=store.loadDraft("current");if(!old)throw new Error("No draft");if(old.expectedRevision!==store.revision())throw new Error("Draft is stale");
   const chapter={...old.chapter,body:requireString(a.body),title:requireString(a.title,500)};
-  const p=provider(validateModel(a.model)),compiled=compileContext(store.context(requireString(a.query,2000),projectConfig().recentChapters),projectConfig().contextBudget);
+  const p=provider(validateModel(a.model)),compiled=compileContext(store.context(requireString(a.query,2000),projectConfig().recentChapters,true),projectConfig().contextBudget,projectConfig().tokenBudget);
   progress("review");
-  const review=await p.generate({instructions:"审稿，按本章事实、因果、空间和中文语言质量指出具体问题。不重写正文。",context:JSON.stringify({references:compiled.text,chapter})});
+  const review=await p.generate({instructions:structuredReviewPrompt,context:JSON.stringify({references:compiled.text,chapter})});
   progress("extract");
-  const c={...await prepareCandidate(p,chapter,old.expectedRevision,compiled.text),review,included:compiled.included};
-  store.saveDraft("current",c);return {candidate:c,review,included:compiled.included,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars)};
+  const c={...await prepareCandidate(p,chapter,old.expectedRevision,compiled.text),review,included:compiled.included,trace:compiled.trace,estimatedTokens:compiled.estimatedTokens,report:parseReview(review,chapter.body)};
+  store.saveDraft("current",c);return {candidate:c,review,included:compiled.included,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints())};
  });
  handler("novel:revise",async a=>{
  const old=store.loadDraft("current");if(!old||old.expectedRevision!==store.revision())throw new Error("No current draft or draft is stale");
  const p=provider(validateModel(a.model)),body=requireString(a.body),title=requireString(a.title,500);
- const context=compileContext(store.context(requireString(a.query,2000),projectConfig().recentChapters),projectConfig().contextBudget).text;
+ const context=compileContext(store.context(requireString(a.query,2000),projectConfig().recentChapters,true),projectConfig().contextBudget,projectConfig().tokenBudget).text;
  progress("write");
- const revised=await p.generate({instructions:"按作者指定意见局部修改小说正文。保留未涉及的段落与事实，只输出完整正文。",context:JSON.stringify({context,body,feedback:requireString(a.feedback,10000)})});
+ const selection=typeof a.selection==="string"?requireString(a.selection,10000):"";
+ const feedback=requireString(a.feedback,10000);
+ let revised:string;
+ if(selection){
+  if(!body.includes(selection)||body.indexOf(selection)!==body.lastIndexOf(selection))throw Error("选择的正文片段必须唯一");
+  const raw=await p.generate({instructions:"只返回 JSON 数组，每项 quote 和 replacement。仅修改作者选中的原文片段，quote 必须逐字相同。",context:JSON.stringify({context,body,selection,feedback})});
+  revised=applyEdits(body,raw,[selection]);
+ }else revised=await p.generate({instructions:"按作者指定意见修改小说正文。保留未涉及的段落与事实，只输出完整正文。",context:JSON.stringify({context,body,feedback})});
  progress("review");
- const review=await p.generate({instructions:"审稿，检查修改是否引入新的逻辑、设定、动作空间或文风问题。只列出具体问题。",context:JSON.stringify({context,body:revised})});
+ const review=await p.generate({instructions:structuredReviewPrompt,context:JSON.stringify({context,body:revised})});
  progress("extract");
- const c={...await prepareCandidate(p,{...old.chapter,title,body:revised},old.expectedRevision,context),review};
- store.saveDraft("current",c);return {candidate:c,review,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars)};
+ const c={...await prepareCandidate(p,{...old.chapter,title,body:revised},old.expectedRevision,context),review,report:parseReview(review,revised)};
+ store.saveDraft("current",c);return {candidate:c,review,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints())};
  });
  handler("novel:events",a=>{
  const old=store.loadDraft("current");if(!old||old.expectedRevision!==store.revision())throw new Error("No current draft or stale draft");
@@ -154,13 +196,13 @@ if(instance)app.whenReady().then(()=>{
   const e=raw as NarrativeEvent;
   return {id:requireString(e.id,100),chapter:old.chapter.number,entityId:requireString(e.entityId,200),field:requireString(e.field,200),value:requireString(e.value,10000),kind:e.kind,previousValue:e.previousValue===undefined?undefined:requireString(e.previousValue,10000),source:{chapterId:String(old.chapter.number),quote:requireString(e.source?.quote,10000)},status:"draft"};
  });
- const c={...old,events};const findings=auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars);
+ const c={...old,events};const findings=auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints());
  if(findings.some(f=>f.severity==="error"))throw new Error("Event list violates canon or lacks evidence");
  store.saveDraft("current",c);return {candidate:c,findings};
  });
  handler("novel:commit",a=>{
   const c=store.loadDraft("current");if(!c||a.approved!==true||requireString(a.body)!==c.chapter.body||requireString(a.title,500)!==c.chapter.title)throw new Error("Confirm the exact audited draft");
-  if(auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars).some(f=>f.severity==="error"))throw new Error("Draft has blocking findings");
+  if(auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints()).some(f=>f.severity==="error"))throw new Error("Draft has blocking findings");
   store.commit("current",true,store.getSetting("current-job"));return store.chapters();
  });
  handler("novel:manual",a=>{
@@ -172,7 +214,7 @@ if(instance)app.whenReady().then(()=>{
   const c:Candidate={chapter:{number:store.chapters().length+1,title,body},events:same?old.events:[],expectedRevision:store.revision(),review:"手动稿件：未执行模型审稿或自动事件提取。请自行补充状态变更。"};
   const id=job&&(job.input as TaskInput).model==="manual"&&job.status==="awaiting_approval"?job.id:randomUUID();
   if(!store.job(id))store.beginJob(id,{model:"manual"});store.setSetting("current-job",id);store.saveDraft("current",c);store.setJobStatus(id,"awaiting_approval");
-  return {candidate:c,review:c.review,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars)};
+  return {candidate:c,review:c.review,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints())};
  });
  handler("novel:backup",async()=>{const r=await dialog.showSaveDialog(win,{defaultPath:"novel-project.json",filters:[{name:"Novel Runtime project",extensions:["json"]}]});if(r.canceled||!r.filePath)return false;writeFileSync(r.filePath,JSON.stringify(exportProject(store),null,2),"utf8");return true;});
  handler("novel:restore",async a=>{
