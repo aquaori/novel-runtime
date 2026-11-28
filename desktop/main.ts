@@ -11,23 +11,26 @@ import {prepareCandidate} from "../src/chapter-pipeline.js";
 import {startTask,runTask,type TaskInput} from "../src/production.js";
 import {importNovelSkill} from "../src/skill-import.js";
 import {baseline,type SkillModule} from "../src/skills.js";
-import {signIn,refresh,listModels,makeHostId,type Session} from "../src/siwc.js";
+import {signIn,refresh,listModels,makeHostId,revoke,type Session} from "../src/siwc.js";
+import {activate,clearActive,type AccountVault} from "../src/accounts.js";
 import {compileContext} from "../src/context.js";
 import type {Scene} from "../src/skills.js";
 import {auditCandidate} from "../src/audit.js";
 const dir=dirname(fileURLToPath(import.meta.url));
 let store:NovelStore,win:BrowserWindow,session:Session|undefined,hostId:string, busy=false;
 let credentials:string;
+let vault:AccountVault={profiles:[]};
 let modules:SkillModule[]=baseline;
 let root:string, branch="main", controller:AbortController|undefined;
 const demo=process.argv.includes("--demo");
 let catalog=new Set<string>();
 let stage="";
-function persist(s:Session){
+function persistVault(v:AccountVault){
  if(!safeStorage.isEncryptionAvailable()||safeStorage.getSelectedStorageBackend?.()==="basic_text")throw new Error("Secure OS credential storage unavailable");
- const tmp=credentials+".tmp";writeFileSync(tmp,safeStorage.encryptString(JSON.stringify(s)),{mode:0o600});renameSync(tmp,credentials);
- session=s;
+ const tmp=credentials+".tmp";writeFileSync(tmp,safeStorage.encryptString(JSON.stringify(v)),{mode:0o600});renameSync(tmp,credentials);
+ vault=v;session=v.profiles.find(p=>p.registration.clientId===v.activeId)?.session;
 }
+function persist(s:Session){persistVault(activate(vault,s));}
 async function access(){if(!session)throw new Error("Connect ChatGPT first");if(session.expiresAt<Date.now()+60000)persist(await refresh(session));return session.accessToken;}
 const sceneTypes:Scene[]=["daily","combat","mystery","relationship","transition"];
 function requireString(x:unknown,max=1000000){if(typeof x!=="string"||x.length>max)throw new Error("Invalid input");return x;}
@@ -38,32 +41,53 @@ function handler(name:string,fn:(arg:any)=>unknown){
 function provider(model:string):ModelProvider{
  if(demo){let call=0;return {async generate(req){call++;if(req.instructions.includes("提取本章"))return "[]";if(req.instructions.includes("审稿"))return "示例审稿：已完成。";if(req.instructions.includes("拟定"))return "她回到家，发现一盏灯。";return "她推开门，屋里的灯还亮着。";}};}
  if(!catalog.has(model))throw new Error("Choose a model from the current account catalog");
- return new ResponsesProvider(access,model,fetch,controller?.signal,text=>{if(stage==="write")win.webContents.send("novel:delta",text);});
+ return new ResponsesProvider(access,model,fetch,controller?.signal,text=>{if(stage==="write"&&!win.isDestroyed())win.webContents.send("novel:delta",text);});
 }
 function validateModel(model:unknown){return requireString(model,200);}
 function projectConfig(){const s=store.getSetting("project-config");return s?parseProjectConfig(JSON.parse(s)):defaultConfig;}
 function branchPath(name:string){if(!/^[\\p{L}\\p{N}_-]{1,40}$/u.test(name))throw new Error("Invalid branch name");return name==="main"?join(root,"novel.sqlite"):join(root,"branches",name+".sqlite");}
 function branchList(){return ["main",...readdirSync(join(root,"branches")).filter(n=>n.endsWith(".sqlite")).map(n=>n.slice(0,-7))];}
 function openBranch(name:string){const next=new NovelStore(branchPath(name));store?.close();store=next;branch=name;const saved=store.getSetting("skill-modules");modules=saved?JSON.parse(saved):baseline;}
-function progress(s:string){stage=s;win.webContents.send("novel:stage",s);}
+function progress(s:string){stage=s;if(!win.isDestroyed())win.webContents.send("novel:stage",s);}
 function accountId(){return demo?"demo":session?.clientId;}
-if(demo&&process.env.NOVEL_RUNTIME_TEST_DIR)app.setPath("userData",process.env.NOVEL_RUNTIME_TEST_DIR);
-if(!app.requestSingleInstanceLock())app.quit();
-app.whenReady().then(()=>{
+if(demo){const demoRoot=process.env.NOVEL_RUNTIME_TEST_DIR??join(app.getPath("appData"),"Novel Runtime Demo");app.setPath("userData",demoRoot);}
+const instance=app.requestSingleInstanceLock();
+if(!instance)app.quit();
+if(instance)app.whenReady().then(()=>{
  root=app.getPath("userData");mkdirSync(root,{recursive:true,mode:0o700});mkdirSync(join(root,"branches"),{recursive:true,mode:0o700});
  openBranch("main");
  const hp=join(root,"host-id");if(existsSync(hp))hostId=readFileSync(hp,"utf8");else{hostId=makeHostId();writeFileSync(hp,hostId,{mode:0o600});}
  credentials=join(root,"credentials.enc");
- if(existsSync(credentials)&&safeStorage.isEncryptionAvailable()){try{session=JSON.parse(safeStorage.decryptString(readFileSync(credentials)));}catch{session=undefined;}}
+ if(!demo&&existsSync(credentials)&&safeStorage.isEncryptionAvailable()){try{
+ const raw=JSON.parse(safeStorage.decryptString(readFileSync(credentials)));
+ vault=Array.isArray(raw.profiles)?raw:activate({profiles:[]},raw as Session);
+ session=vault.profiles.find(p=>p.registration.clientId===vault.activeId)?.session;
+ }catch{session=undefined;vault={profiles:[]};}}
  win=new BrowserWindow({width:1280,height:860,webPreferences:{preload:join(dir,"preload.cjs"),contextIsolation:true,nodeIntegration:false,sandbox:true}});
  win.webContents.setWindowOpenHandler(()=>({action:"deny"}));
  win.webContents.on("will-navigate",event=>event.preventDefault());
  handler("novel:status",()=>{
  const jobId=store.getSetting("current-job"),job=jobId?store.job(jobId):undefined;
- return {chapters:store.chapters(),documents:store.documents(),revision:store.revision(),account:demo?"Demo · 无网络":session?.email??(session?"Connected":null),branch,branches:branchList(),config:projectConfig(),demo,draft:store.loadDraft("current")??null,job:job?{id:job.id,status:job.status,stages:Object.keys(job.stages),model:(job.input as TaskInput).model,review:(job.stages.review as {review?:string}|undefined)?.review,included:(job.stages.context as {included?:string[]}|undefined)?.included}:null,skill:modules.map(m=>m.id)};
+ return {chapters:store.chapters(),documents:store.documents(),revision:store.revision(),account:demo?"Demo · 无网络":session?.email??(session?"Connected":null),branch,branches:branchList(),config:projectConfig(),demo,accounts:vault.profiles.map(p=>({id:p.registration.clientId,label:(p.registration.email??"ChatGPT")+" · "+p.registration.clientId.slice(-6),connected:!!p.session})),activeAccount:vault.activeId??null,draft:store.loadDraft("current")??null,job:job?{id:job.id,status:job.status,stages:Object.keys(job.stages),model:(job.input as TaskInput).model,review:(job.stages.review as {review?:string}|undefined)?.review,included:(job.stages.context as {included?:string[]}|undefined)?.included}:null,skill:modules.map(m=>m.id)};
  });
- handler("novel:login",async()=>{if(demo)throw new Error("Demo mode");if(!safeStorage.isEncryptionAvailable()||safeStorage.getSelectedStorageBackend?.()==="basic_text")throw new Error("Secure OS credential storage unavailable");persist(await signIn(hostId,u=>shell.openExternal(u),session));return {email:session?.email??"Connected"};});
- handler("novel:forget",()=>{session=undefined;catalog.clear();rmSync(credentials,{force:true});return true;});
+ handler("novel:login",async a=>{
+ if(demo)throw new Error("Demo mode");
+ if(!safeStorage.isEncryptionAvailable()||safeStorage.getSelectedStorageBackend?.()==="basic_text")throw new Error("Secure OS credential storage unavailable");
+ const selected=a?.newAccount===true?undefined:vault.profiles.find(p=>p.registration.clientId===(a?.id??vault.activeId))?.registration;
+ persist(await signIn(hostId,u=>shell.openExternal(u),selected));catalog.clear();return {email:session?.email??"Connected"};
+ });
+ handler("novel:selectAccount",async a=>{
+ if(demo)throw new Error("Demo mode");
+ const p=vault.profiles.find(p=>p.registration.clientId===a);if(!p)throw new Error("Unknown account");
+ if(p.session)persistVault({...vault,activeId:p.registration.clientId});
+ else persist(await signIn(hostId,u=>shell.openExternal(u),p.registration));
+ catalog.clear();return true;
+ });
+ handler("novel:forget",async()=>{
+ if(!session)return {revoked:true};
+ const revoked=await revoke(session);persistVault(clearActive(vault));catalog.clear();
+ return {revoked};
+ });
  handler("novel:models",async()=>{const models=demo?[{slug:"demo",name:"本地演示模型"}]:await listModels(await access());catalog=new Set(models.map(m=>m.slug));return models;});
  handler("novel:usage",()=>shell.openExternal("https://chatgpt.com/settings/usage"));
  handler("novel:config",a=>{if(store.loadDraft("current"))throw new Error("Finish current draft first");store.setSetting("project-config",JSON.stringify(parseProjectConfig(a)));return true;});

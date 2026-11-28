@@ -5,9 +5,10 @@ const ISSUER="https://auth.openai.com", RESOURCE="https://api.openai.com/v1";
 const TOKEN=ISSUER+"/api/accounts/oauth/token";
 const SCOPE="openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 export interface Session {clientId:string;subject:string;email?:string;idToken:string;accessToken:string;refreshToken:string;scopes:string[];expiresAt:number;}
-export interface LoginAttempt {state:string;nonce:string;verifier:string;redirectUri:string;hostId:string;previous?:Session;}
+export type Registration=Pick<Session,"clientId"|"subject"|"email"> & {idToken?:string};
+export interface LoginAttempt {state:string;nonce:string;verifier:string;redirectUri:string;hostId:string;previous?:Registration;}
 export function makeHostId(){return "urn:uuid:"+randomUUID();}
-export function createAttempt(redirectUri:string,hostId:string,previous?:Session):LoginAttempt{
+export function createAttempt(redirectUri:string,hostId:string,previous?:Registration):LoginAttempt{
  const u=new URL(redirectUri);
  if(u.protocol!=="http:"||u.hostname!=="127.0.0.1"||u.pathname!=="/auth/callback"||!u.port||u.search||u.hash)throw new Error("Invalid loopback URI");
  const rand=()=>randomBytes(32).toString("base64url");
@@ -16,7 +17,7 @@ export function createAttempt(redirectUri:string,hostId:string,previous?:Session
 export function authorizeUrl(a:LoginAttempt){
  const u=new URL(ISSUER+"/api/accounts/authorize");
  u.search=new URLSearchParams({client_id:a.previous?.clientId??"dynamic_agent_client",ext_agent_host_id:a.hostId,response_type:"code",redirect_uri:a.redirectUri,scope:SCOPE,resource:RESOURCE,state:a.state,nonce:a.nonce,code_challenge_method:"S256",code_challenge:createHash("sha256").update(a.verifier).digest("base64url")}).toString();
- if(a.previous){u.searchParams.set("id_token_hint",a.previous.idToken);}else{u.searchParams.set("agent_name_hint","Novel Runtime");}
+ if(a.previous){if(a.previous.idToken)u.searchParams.set("id_token_hint",a.previous.idToken);if(a.previous.email)u.searchParams.set("login_hint",a.previous.email);}else{u.searchParams.set("agent_name_hint","Novel Runtime");}
  return u.toString();
 }
 export function validateCallback(a:LoginAttempt,url:URL){
@@ -58,7 +59,7 @@ export async function listModels(token:string,transport:typeof fetch=fetch){
  if(!Array.isArray(data.models))throw new Error("Invalid model catalog");
  return data.models.filter(m=>m.visibility==="list"&&typeof m.slug==="string"&&typeof m.display_name==="string").map(m=>({slug:String(m.slug),name:String(m.display_name)}));
 }
-export async function signIn(hostId:string,openBrowser:(url:string)=>Promise<unknown>,previous?:Session):Promise<Session>{
+export async function signIn(hostId:string,openBrowser:(url:string)=>Promise<unknown>,previous?:Registration):Promise<Session>{
  let attempt:LoginAttempt|undefined;
  let timer:ReturnType<typeof setTimeout>|undefined;
  const server=createServer();
@@ -84,4 +85,23 @@ export async function signIn(hostId:string,openBrowser:(url:string)=>Promise<unk
   await openBrowser(authorizeUrl(a));
   return await exchange(a,await result);
  }finally{if(timer)clearTimeout(timer);server.closeAllConnections();server.close();}
+}
+
+export async function revoke(session:Session,transport:typeof fetch=fetch):Promise<boolean>{
+ try{
+  const discovery=await transport(ISSUER+"/.well-known/openid-configuration",{signal:AbortSignal.timeout(15000),redirect:"error"});
+  if(!discovery.ok)return false;
+  const meta=await discovery.json() as {issuer?:string;revocation_endpoint?:string};
+  if(meta.issuer!==ISSUER||typeof meta.revocation_endpoint!=="string")return false;
+  const u=new URL(meta.revocation_endpoint);
+  if(u.origin!==ISSUER||u.username||u.password)return false;
+  for(let i=0;i<2;i++){
+   try{
+    const result=await transport(u,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({token:session.refreshToken,token_type_hint:"refresh_token",client_id:session.clientId}),redirect:"error",signal:AbortSignal.timeout(15000)});
+    if(result.ok)return true;if(result.status<500)return false;
+   }catch{}
+   if(i===0)await new Promise(r=>setTimeout(r,300));
+  }
+ }catch{}
+ return false;
 }
