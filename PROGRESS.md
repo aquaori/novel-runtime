@@ -1,4 +1,4 @@
 # Progress
 
-CI passed at c5b5d0e, e7f7b07, 4be1376. 35393cb failed a stale assertion expecting two retrieval results (state projection intentionally added a third); adjusted test in c4c9ce4. The latter introduced desktop E2E, branch/revision tools and Windows portable builds; results pending.
-Added encrypted multi-account vault, account identity binding, explicit selection, official revocation discovery and local credential clearing, separate demo storage, and proper project settings form. New CI pending. Actual local authorization, Windows user acceptance, real writing evaluations, advanced Skill routes and additional hardening remain open.
+Verified core CI passed at c5b5d0e, e7f7b07, 4be1376. 35393cb stale assertion fixed in c4c9ce4; that run passed typecheck, 13 tests, graph demo and build, but Electron E2E failed on firstWindow timeout after lazy binary download. Explicitly install Electron and use its binary path for Playwright. Windows packaging and current run pending.
+Multi-account/credential revocation, branch UI, revision and editable events, local demo and packaging code present. Remaining: full route coverage, project import/export and test quality, actual authorized SIWC inference, real writing evaluation, Windows interactive acceptance. Do not claim an installer or desktop E2E success until CI confirms.

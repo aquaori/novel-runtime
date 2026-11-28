@@ -1,6 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {_electron} from "playwright";
+import {createRequire} from "node:module";
+const executablePath=createRequire(import.meta.url)("electron");
 import {mkdtemp,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -8,8 +10,8 @@ test("desktop demo: generate, approve, restart and reopen canon", {timeout:12000
  const dir=await mkdtemp(join(tmpdir(),"novel-e2e-"));
  let app;
  try{
-  const launch=()=>_electron.launch({args:[".","--demo"],env:{...process.env,NOVEL_RUNTIME_TEST_DIR:dir},timeout:30000});
-  app=await launch();let page=await app.firstWindow();
+  const launch=()=>_electron.launch({executablePath,args:[".","--demo"],env:{...process.env,NOVEL_RUNTIME_TEST_DIR:dir},timeout:30000});
+  app=await launch();app.on("console",m=>console.log("electron:",m.text()));let page=await app.firstWindow({timeout:45000});page.on("pageerror",e=>console.error("renderer:",e.message));
   await page.getByText("Demo · 无网络",{exact:true}).waitFor();
   await page.getByPlaceholder("本章目标及明确约束").fill("写回家的场景");
   await page.getByRole("button",{name:"规划并创作"}).click();

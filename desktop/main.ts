@@ -39,7 +39,7 @@ function handler(name:string,fn:(arg:any)=>unknown){
  if(busy)throw new Error("Another task is active");busy=true;controller=new AbortController();try{return await fn(arg);}finally{busy=false;controller=undefined;stage="";}});
 }
 function provider(model:string):ModelProvider{
- if(demo){let call=0;return {async generate(req){call++;if(req.instructions.includes("提取本章"))return "[]";if(req.instructions.includes("审稿"))return "示例审稿：已完成。";if(req.instructions.includes("拟定"))return "她回到家，发现一盏灯。";return "她推开门，屋里的灯还亮着。";}};}
+ if(demo){return {async generate(req){if(req.instructions.includes("提取本章"))return "[]";if(req.instructions.includes("审稿"))return "示例审稿：已完成。";if(req.instructions.includes("拟定"))return "她回到家，发现一盏灯。";return "她推开门，屋里的灯还亮着。";}};}
  if(!catalog.has(model))throw new Error("Choose a model from the current account catalog");
  return new ResponsesProvider(access,model,fetch,controller?.signal,text=>{if(stage==="write"&&!win.isDestroyed())win.webContents.send("novel:delta",text);});
 }
@@ -151,5 +151,5 @@ if(instance)app.whenReady().then(()=>{
  });
  handler("novel:export",async()=>{const r=await dialog.showSaveDialog(win,{defaultPath:"novel.md",filters:[{name:"Markdown",extensions:["md"]}]});if(r.canceled||!r.filePath)return false;writeFileSync(r.filePath,store.chapters().map(c=>"# "+c.title+"\n\n"+c.body).join("\n\n"),"utf8");return true;});
  win.loadFile(join(dir,"index.html"));
-});
+}).catch(e=>{console.error("Application startup failed:",e instanceof Error?e.message:String(e));app.exit(1);});
 app.on("window-all-closed",()=>{store?.close();app.quit();});
