@@ -10,6 +10,7 @@ import {parseKnowledgeMeta,knowledgeAvailable,knowledgeLabel,type KnowledgeMeta}
 import {parsePlan,planImpact,type PlanNode} from "./planner.js";
 import {parseChange,type Proposal} from "./proposals.js";
 import {parseStoryGraph,auditStoryGraph,emptyGraph,type StoryGraph} from "./story-graph.js";
+import {digestChapters,parseMemory,type MemorySummary} from "./memory.js";
 
 export interface WorkingCopy {number:number;title:string;body:string;revision:number;updatedAt:number;}
 export interface Chapter { number: number; title: string; body: string; }
@@ -63,6 +64,28 @@ export class NovelStore {
   private documentMeta(r:Record<string,unknown>):KnowledgeMeta{return parseKnowledgeMeta({status:r.status,category:r.category,effectiveChapter:Number(r.effective_chapter)});}
   documentList(){return this.db.prepare("SELECT id,title,required,status,category,effective_chapter,length(body) AS chars FROM documents ORDER BY id").all().map(r=>({id:String(r.id),title:String(r.title),required:Boolean(r.required),chars:Number(r.chars),...this.documentMeta(r)}));}
   document(id:string){const r=this.db.prepare("SELECT * FROM documents WHERE id=?").get(id);return r?{id:String(r.id),title:String(r.title),body:String(r.body),required:Boolean(r.required),...this.documentMeta(r)}:undefined;}
+  chapterRange(start:number,end:number):Chapter[]{
+    if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<1||end<start||end-start>49||end>this.chapterCount())throw Error("Select a valid range of up to 50 confirmed chapters");
+    return this.db.prepare("SELECT number,title,body FROM chapters WHERE number BETWEEN ? AND ? ORDER BY number").all(start,end).map(r=>({number:Number(r.number),title:String(r.title),body:String(r.body)}));
+  }
+  summaries():MemorySummary[]{const raw=this.getSetting("memory-v1");return raw?parseMemory(JSON.parse(raw)):[];}
+  summaryStatus(){return this.summaries().map(s=>({...s,valid:s.end<=this.chapterCount()&&digestChapters(this.chapterRange(s.start,s.end))===s.digest}));}
+  saveSummary(input:{id:string;start:number;end:number;text:string},expectedRevision:number,approved:boolean){
+    if(approved!==true)throw Error("Author approval required");
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      if(this.revision()!==expectedRevision)throw Error("Stale memory proposal");
+      const item={...input,digest:digestChapters(this.chapterRange(input.start,input.end))};
+      const next=parseMemory([...this.summaries().filter(s=>s.id!==item.id),item]);
+      this.setSetting("memory-v1",JSON.stringify(next));this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");return item;
+    }catch(e){this.db.exec("ROLLBACK");throw e;}
+  }
+  deleteSummary(id:string,expectedRevision:number,approved:boolean){
+    if(approved!==true||expectedRevision!==this.revision())throw Error("Confirm current memory deletion");
+    const next=this.summaries().filter(s=>s.id!==id);
+    if(next.length===this.summaries().length)throw Error("Unknown summary");
+    this.db.exec("BEGIN IMMEDIATE");try{this.setSetting("memory-v1",JSON.stringify(next));this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");}catch(e){this.db.exec("ROLLBACK");throw e;}
+  }
   storyGraph():StoryGraph{const raw=this.getSetting("story-graph");return raw?parseStoryGraph(JSON.parse(raw)):emptyGraph;}
   setStoryGraph(raw:unknown,expectedRevision:number,approved:boolean){
     if(!approved)throw Error("Author approval required");
@@ -401,6 +424,7 @@ export class NovelStore {
       const constraints=this.getSetting("constraints");if(constraints!==undefined)target.setSetting("constraints",constraints);
       const graph=this.storyGraph(),points=graph.points.filter(p=>p.chapter<=through),ids=new Set(points.map(p=>p.id));
       target.setSetting("story-graph",JSON.stringify({...graph,points:points.map(p=>({...p,causes:p.causes.filter(id=>ids.has(id))})),revelations:graph.revelations.filter(r=>ids.has(r.point)&&ids.has(r.sourcePoint)),foreshadows:graph.foreshadows.filter(f=>ids.has(f.setup)).map(f=>({...f,payoff:f.payoff&&ids.has(f.payoff)?f.payoff:undefined}))}));
+      target.setSetting("memory-v1",JSON.stringify(this.summaries().filter(s=>s.end<=through)));
       target.setSetting("history-review",JSON.stringify(this.pendingHistoryReview().filter(n=>n<=through)));
       target.setSetting("forked-at",String(through));
     }finally{target.close();}
