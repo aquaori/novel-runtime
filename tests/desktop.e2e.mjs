@@ -27,3 +27,25 @@ test("desktop demo: generate, approve, restart and reopen canon", {timeout:12000
   assert.ok(true);
  }finally{if(app)await app.close().catch(()=>{});await rm(dir,{recursive:true,force:true});}
 });
+
+test("desktop isolates books and restores autosaved working copies", {timeout:120000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),"novel-project-e2e-"));let app;
+ try{
+ const launch=()=>_electron.launch({executablePath,args:[".","--demo"],env:{...process.env,NOVEL_RUNTIME_TEST_DIR:dir},timeout:30000});
+ app=await launch();let page=await app.firstWindow();
+ await page.getByText("Demo · 无网络",{exact:true}).waitFor();
+ await page.locator(".editor").fill("原始小说的未提交稿件。");
+ await page.getByText("已自动保存",{exact:true}).waitFor();
+ await page.getByPlaceholder("新小说书名").fill("另一本小说");
+ await page.getByRole("button",{name:"创建小说",exact:true}).click();
+ await page.waitForFunction(()=>document.querySelector(".editor")?.value==="");
+ await page.locator(".editor").fill("另一本小说的稿件。");
+ await page.getByText("已自动保存",{exact:true}).waitFor();
+ await page.getByLabel("当前小说",{exact:true}).selectOption("legacy");
+ await page.waitForFunction(()=>document.querySelector(".editor")?.value==="原始小说的未提交稿件。");
+ await app.close();app=await launch();page=await app.firstWindow();
+ await page.waitForFunction(()=>document.querySelector(".editor")?.value==="原始小说的未提交稿件。");
+ await page.getByLabel("当前小说",{exact:true}).selectOption({label:"另一本小说"});
+ await page.waitForFunction(()=>document.querySelector(".editor")?.value==="另一本小说的稿件。");
+ }finally{if(app)await app.close().catch(()=>{});await rm(dir,{recursive:true,force:true});}
+});

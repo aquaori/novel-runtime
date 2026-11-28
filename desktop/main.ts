@@ -22,6 +22,7 @@ import {ProjectLibrary,parseImportedChapter} from "../src/library.js";
 import {applyEdits,parseReview,structuredReviewPrompt} from "../src/review.js";
 import {OllamaEmbedding,fuseContext} from "../src/semantic.js";
 import {parseKnowledgeMeta} from "../src/knowledge.js";
+import {benchmarkTasks,runBenchmark,maxBenchCalls,type BenchMode} from "../src/benchmark.js";
 const dir=dirname(fileURLToPath(import.meta.url));
 let store:NovelStore,win:BrowserWindow,session:Session|undefined,hostId:string, busy=false;
 let credentials:string;
@@ -164,6 +165,25 @@ if(instance)app.whenReady().then(()=>{
   const id=store.getSetting("current-job"),job=id?store.job(id):undefined;
   if(!id||!job||!["running","failed","pending"].includes(job.status))throw new Error("No resumable task");
   const input=job.input as TaskInput;if(input.accountId&&input.accountId!==accountId())throw new Error("Reconnect the original account to resume");return runTask(store,id,provider(validateModel(input.model)),progress);
+ });
+ handler("novel:benchmark",async a=>{
+  const model=validateModel(a.model),mode=a.mode as BenchMode,task=benchmarkTasks.find(t=>t.id===a.task);
+  if(!task||!["native","full","adaptive"].includes(mode))throw Error("Invalid benchmark");
+  if(!demo&&mode!=="native"&&!modules.some(m=>m.id==="A"))throw Error("Import actual Skill before benchmark");
+  const target=await dialog.showOpenDialog(win,{properties:["openDirectory","createDirectory"]});if(target.canceled||!target.filePaths[0])return null;
+  const approved=await dialog.showMessageBox(win,{type:"warning",buttons:["取消","开始测试"],defaultId:0,cancelId:0,message:"本次测试最多调用模型 "+maxBenchCalls(mode)+" 次，不读取当前小说正文或知识库。",detail:"结果存入独立目录，真实模型请求消耗订阅额度。"});
+  if(approved.response!==1)return null;
+  const id=randomUUID(),out=join(target.filePaths[0],"benchmark-"+id);mkdirSync(out);
+  const privateDir=join(out,"private");mkdirSync(privateDir);
+  writeFileSync(join(privateDir,"mapping.json"),JSON.stringify({id,task:task.id,mode,model,demo,status:"running"}));
+  const p=new BudgetProvider(provider(model),projectConfig().requestBudget??48000);
+  progress("benchmark");
+  try{
+   const body=await runBenchmark(p,task,mode,modules,(name,text)=>writeFileSync(join(privateDir,name+".txt"),text));
+   writeFileSync(join(out,id+".md"),body);
+   writeFileSync(join(privateDir,"mapping.json"),JSON.stringify({id,task:task.id,mode,model,demo,status:"completed"}));
+   return {id,path:out};
+  }catch(e){writeFileSync(join(privateDir,"mapping.json"),JSON.stringify({id,task:task.id,mode,model,demo,status:"failed"}));throw e;}
  });
  handler("novel:recover",()=>{const id=store.getSetting("current-job");if(!id)throw Error("No interrupted task");return store.recoverJob(id);});
  handler("novel:discard",()=>{const id=store.getSetting("current-job");store.discardDraft("current",id);return true;});
