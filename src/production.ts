@@ -19,17 +19,21 @@ export function startTask(store:NovelStore,input:TaskInput,modules=baseline,sema
  if(prior&&["pending","running","failed","awaiting_approval"].includes(prior.status))throw new Error("Resume or discard the current task first");
  const id=randomUUID(),raw=store.getSetting("project-config");
  const config=raw?parseProjectConfig(JSON.parse(raw)):defaultConfig;
- const records=fuseContext(store.context(input.query+" "+input.goal,config.recentChapters,true),semantic);
- records.push(...memoryRecords(store.summaryStatus().filter(x=>x.valid),input.query+" "+input.goal,store.chapterCount(),config.recentChapters));
- const graph=storyContext(store.storyGraph(),input.query+" "+input.goal,store.chapterCount());if(graph.points.length||graph.foreshadows.length)records.push({id:"runtime-story-graph",source:"approved-story-graph",text:JSON.stringify(graph),required:false,score:75,layer:"state"});
- const outline=currentPlan(store.plan(),store.chapterCount()+1);if(outline.length)records.push({id:"runtime-outline",source:"structured-outline",text:"未来规划，非已发生事实："+JSON.stringify(outline),required:true,score:1002,layer:"outline"});
- const volumes=store.volumes();if(volumes.length){const volume=volumes.filter(v=>v.startChapter<=store.chapterCount()+1).at(-1);if(volume)records.push({id:"runtime-volume",source:"volume-plan",text:JSON.stringify(volume),required:true,score:1000,layer:"outline"});}
- const rules=store.constraints();if(rules.length)records.push({id:"runtime-constraints",source:"author-constraints",text:JSON.stringify(rules),required:true,score:1001,layer:"rules"});
- records.push({id:"runtime-project-config",source:"project-config",text:JSON.stringify(config),required:true,score:1000});
+ const records=assembleChapterRecords(store,input.query,input.goal,config,semantic);
  const frozen:FrozenTask={...input,goal:input.goal+"\n本章正文目标汉字数："+config.minChars+"–"+config.maxChars,revision:store.revision(),number:store.chapterCount()+1,records,modules,config,resolvedProfile:chooseProfile(input.profile,[input.scene,...(input.extraScenes??[])])};
  store.beginJob(id,frozen);
  store.setSetting("current-job",id);
  return id;
+}
+export function assembleChapterRecords(store:NovelStore,query:string,goal:string,config:ProjectConfig,semantic:ContextRecord[]=[]){
+ const records=fuseContext(store.context(query+" "+goal,config.recentChapters,true),semantic);
+ records.push(...memoryRecords(store.summaryStatus().filter(x=>x.valid),query+" "+goal,store.chapterCount(),config.recentChapters));
+ const graph=storyContext(store.storyGraph(),query+" "+goal,store.chapterCount());if(graph.points.length||graph.foreshadows.length)records.push({id:"runtime-story-graph",source:"approved-story-graph",text:JSON.stringify(graph),required:false,score:75,layer:"state"});
+ const outline=currentPlan(store.plan(),store.chapterCount()+1);if(outline.length)records.push({id:"runtime-outline",source:"structured-outline",text:"未来规划，非已发生事实："+JSON.stringify(outline),required:true,score:1002,layer:"outline"});
+ const volumes=store.volumes();if(volumes.length){const volume=volumes.filter(v=>v.startChapter<=store.chapterCount()+1).at(-1);if(volume)records.push({id:"runtime-volume",source:"volume-plan",text:JSON.stringify(volume),required:true,score:1000,layer:"outline"});}
+ const rules=store.constraints();if(rules.length)records.push({id:"runtime-constraints",source:"author-constraints",text:JSON.stringify(rules),required:true,score:1001,layer:"rules"});
+ records.push({id:"runtime-project-config",source:"project-config",text:JSON.stringify(config),required:true,score:1000});
+ return records;
 }
 export async function runTask(store:NovelStore,id:string,provider:ModelProvider,onStage?:(stage:string)=>void){
  const job=store.job(id);if(!job)throw new Error("Unknown task");

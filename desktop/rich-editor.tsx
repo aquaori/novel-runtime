@@ -6,7 +6,7 @@ import {diffLines} from "../src/diff.js";
 // Explicit conversion: raw Markdown remains authoritative until the author applies a diff.
 export function RichEditor({body,onApply,onClose,readOnly=false}:{body:string;onApply:(value:string)=>void;onClose:()=>void;readOnly?:boolean}){
  const [changed,setChanged]=useState(false),[preview,setPreview]=useState<string|null>(null),[error,setError]=useState("");
- const editor=useEditor({extensions:[StarterKit.configure({link:false}),Markdown],content:body,contentType:"markdown",editable:!readOnly,onUpdate:()=>{setChanged(true);setPreview(null);},editorProps:{attributes:{"aria-label":"富文本正文",class:"richProse"}}});
+ const editor=useEditor({injectCSS:false,extensions:[StarterKit.configure({link:false}),Markdown],content:body,contentType:"markdown",editable:!readOnly,onUpdate:()=>{setChanged(true);setPreview(null);},editorProps:{attributes:{"aria-label":"富文本正文",class:"richProse"}}});
  if(!editor)return <div className="studioBackdrop"><div className="studioWindow"><p>正在初始化编辑器…</p><button onClick={onClose}>返回</button></div></div>;
  function review(){try{setPreview(editor!.getMarkdown());setError("");}catch(e){setError(e instanceof Error?e.message:String(e));}}
  return <div className="studioBackdrop"><section className="studioWindow richWindow" role="dialog" aria-label={readOnly?"阅读模式":"富文本编辑"}><header><div><h2>{readOnly?"阅读模式":"富文本编辑"}</h2><small>{readOnly?"只读，正式正文不会修改":"Markdown 是正式存储格式，格式转换后需检查差异"}</small></div><button onClick={()=>{if(!changed||confirm("放弃本次富文本修改？"))onClose();}}>返回</button></header>
