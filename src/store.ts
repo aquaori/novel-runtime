@@ -111,6 +111,15 @@ export class NovelStore {
       this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");
     }catch(e){this.db.exec("ROLLBACK");throw e;}
   }
+  recoverJob(id:string){
+    const job=this.job(id);
+    if(!job||!["failed","pending","running"].includes(job.status))throw Error("No interrupted job");
+    const write=job.stages.write as {chapter?:Chapter}|undefined,c=write?.chapter;
+    if(!c||typeof c.body!=="string"||!c.body.trim()||c.number!==this.chapterCount()+1)throw Error("No recoverable manuscript");
+    this.db.exec("BEGIN IMMEDIATE");try{
+      this.saveWorkingCopy(c.title,c.body,c.number);this.setJobStatus(id,"discarded");this.db.exec("COMMIT");return c;
+    }catch(e){this.db.exec("ROLLBACK");throw e;}
+  }
   discardDraft(id:string,jobId?:string){
     this.db.exec("BEGIN IMMEDIATE");try{this.db.prepare("DELETE FROM drafts WHERE id=?").run(id);if(id==="current")this.clearWorkingCopy();if(jobId)this.setJobStatus(jobId,"discarded");this.db.exec("COMMIT");}catch(e){this.db.exec("ROLLBACK");throw e;}
   }

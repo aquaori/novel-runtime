@@ -7,7 +7,7 @@ import {baseline,type Scene,type SkillModule} from "./skills.js";
 import {fuseContext} from "./semantic.js";
 import {BudgetProvider} from "./provider.js";
 import {defaultConfig,parseProjectConfig,type ProjectConfig} from "./project-config.js";
-export interface TaskInput {model:string;goal:string;query:string;scene:Scene;title:string;accountId?:string;}
+export interface TaskInput {model:string;goal:string;query:string;scene:Scene;extraScenes?:Scene[];title:string;accountId?:string;}
 interface FrozenTask extends TaskInput {revision:number;number:number;records:ContextRecord[];modules:SkillModule[];config:ProjectConfig;}
 export function startTask(store:NovelStore,input:TaskInput,modules=baseline,semantic:ContextRecord[]=[]){
  const active=store.getSetting("current-job"),prior=active?store.job(active):undefined;
@@ -31,7 +31,7 @@ export async function runTask(store:NovelStore,id:string,provider:ModelProvider,
  store.setJobStatus(id,"running");
  try{
    const graph=makeChapterPipeline(new BudgetProvider(provider,input.config.requestBudget??48000),store.events(),input.modules,{read:name=>{onStage?.(name);return store.job(id)?.stages[name];},write:(name,value)=>store.stage(id,name,value)},input.config,store.constraints());
-   const result=await graph.invoke({records:input.records,budget:input.config.contextBudget,scene:input.scene,goal:input.goal,chapter:{number:input.number,title:input.title,body:""},revision:input.revision});
+   const result=await graph.invoke({records:input.records,budget:input.config.contextBudget,scene:input.scene,extraScenes:input.extraScenes??[],goal:input.goal,chapter:{number:input.number,title:input.title,body:""},revision:input.revision});
    const candidate={...result.candidate,review:result.review,included:result.included,trace:result.trace,estimatedTokens:result.estimatedTokens,report:result.report};
    store.saveDraft("current",candidate);
    store.setJobStatus(id,"awaiting_approval");

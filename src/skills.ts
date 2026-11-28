@@ -2,11 +2,11 @@ export type Stage="plan"|"write"|"audit";
 export const sceneTypes=["daily","combat","mystery","relationship","transition","strategy","timeSkip","exploration","ensemble","climax","ending","volume","midbook"] as const;
 export type Scene=typeof sceneTypes[number];
 export interface SkillModule {id:string; text:string; stages:Stage[]; scenes:Scene[]; priority:number; }
-export function routeSkills(modules:readonly SkillModule[],stage:Stage,scene:Scene,budget:number){
+export function routeSkills(modules:readonly SkillModule[],stage:Stage,scene:Scene|readonly Scene[],budget:number){
   if(!Number.isSafeInteger(budget)||budget<0)throw new Error("Invalid skill budget");
   const chosen:SkillModule[]=[];let units=0;
   for(const m of [...modules].sort((a,b)=>b.priority-a.priority||a.id.localeCompare(b.id))){
-    if(!m.stages.includes(stage)||!m.scenes.includes(scene))continue;
+    if(!m.stages.includes(stage)||!(Array.isArray(scene)?scene:[scene]).some(x=>m.scenes.includes(x as Scene)))continue;
     const cost=[...m.text].length;
     if(units+cost>budget)continue;
     chosen.push(m);units+=cost;

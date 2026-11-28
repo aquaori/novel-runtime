@@ -17,7 +17,7 @@ export class ResponsesProvider implements ModelProvider {
       headers:{Authorization:"Bearer "+await this.token(),"Content-Type":"application/json"},
       body:JSON.stringify({model:this.model,instructions:request.instructions,input:request.context,store:false,stream:true})
     });
-    if (!response.ok || !response.body) throw new Error("Responses request failed: "+response.status);
+    if (!response.ok || !response.body) {if(response.status===429)throw new Error("模型额度或速率限制（HTTP 429）。已完成阶段会保留；请在额度恢复后继续，不会自动重试。");if(response.status===401)throw new Error("登录授权已失效（HTTP 401），请重新连接同一账号后恢复。");throw new Error("Responses request failed: "+response.status);}
     const reader=response.body.getReader();
     const decoder=new TextDecoder();
     let pending="", output="", completed=false;

@@ -11,14 +11,14 @@ import type {Constraint} from "./constraints.js";
 import {parseReview,applyEdits,structuredReviewPrompt,type ReviewReport} from "./review.js";
 import {defaultConfig,type ProjectConfig} from "./project-config.js";
 const S=Annotation.Root({
- records:Annotation<ContextRecord[]>(), budget:Annotation<number>(), scene:Annotation<Scene>(),
+ records:Annotation<ContextRecord[]>(), budget:Annotation<number>(), scene:Annotation<Scene>(), extraScenes:Annotation<Scene[]>(),
  goal:Annotation<string>(), chapter:Annotation<Chapter>(), revision:Annotation<number>(),
  context:Annotation<string>(), included:Annotation<string[]>(), plan:Annotation<string>(), trace:Annotation<ReturnType<typeof compileContext>["trace"]>(), estimatedTokens:Annotation<number>(),
  review:Annotation<string>(), report:Annotation<ReviewReport>(), candidate:Annotation<Candidate>(), findings:Annotation<Finding[]>(),
 });
-function ruleText(modules:SkillModule[],stage:"plan"|"write"|"audit",scene:Scene,chapter:number,budget:number){
+function ruleText(modules:SkillModule[],stage:"plan"|"write"|"audit",scene:Scene[],chapter:number,budget:number){
  const selected=routeSkills(modulesForChapter(modules,chapter),stage,scene,budget);
- const essential=modules.filter(m=>(m.id==="00"||m.id==="A")&&m.stages.includes(stage)&&m.scenes.includes(scene));
+ const essential=modules.filter(m=>(m.id==="00"||m.id==="A")&&m.stages.includes(stage)&&scene.some(x=>m.scenes.includes(x)));
  for(const m of essential)if(!selected.chosen.some(x=>x.id===m.id))throw new Error("Required Skill module exceeds budget: "+m.id);
  return selected.chosen.map(m=>m.text).join("\n");
 }
@@ -52,10 +52,10 @@ export function makeChapterPipeline(provider:ModelProvider,history:readonly Narr
  }
  return new StateGraph(S)
  .addNode("compileContext",s=>once("context",()=>{const c=compileContext(s.records,s.budget,config.tokenBudget);return {context:c.text,included:c.included,trace:c.trace,estimatedTokens:c.estimatedTokens};}))
- .addNode("planChapter",s=>once("plan",async()=>({plan:await provider.generate({instructions:"根据正式资料和本章目标拟定简明细纲，区分已发生事实与未来计划，不擅改主线。项目目标优先于 Skill 默认值。"+ruleText(modules,"plan",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal})})})))
- .addNode("writeChapter",s=>once("write",async()=>({chapter:{...s.chapter,body:await provider.generate({instructions:"直接写中文小说正文，保留自然表达与想象力，遵守已确认事实；标注未来规划的资料不代表已经发生的事实，不得让人物提前知晓；避免过度结构化。只输出正文。"+ruleText(modules,"write",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal,plan:s.plan})})}})))
+ .addNode("planChapter",s=>once("plan",async()=>({plan:await provider.generate({instructions:"根据正式资料和本章目标拟定简明细纲，区分已发生事实与未来计划，不擅改主线。项目目标优先于 Skill 默认值。"+ruleText(modules,"plan",[s.scene,...(s.extraScenes??[])],s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal})})})))
+ .addNode("writeChapter",s=>once("write",async()=>({chapter:{...s.chapter,body:await provider.generate({instructions:"直接写中文小说正文，保留自然表达与想象力，遵守已确认事实；标注未来规划的资料不代表已经发生的事实，不得让人物提前知晓；避免过度结构化。只输出正文。"+ruleText(modules,"write",[s.scene,...(s.extraScenes??[])],s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal,plan:s.plan})})}})))
  .addNode("reviewChapter",s=>once("review",async()=>{
- const review=await provider.generate({instructions:structuredReviewPrompt+ruleText(modules,"audit",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal,body:s.chapter.body})});
+ const review=await provider.generate({instructions:structuredReviewPrompt+ruleText(modules,"audit",[s.scene,...(s.extraScenes??[])],s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal,body:s.chapter.body})});
  return {review,report:parseReview(review,s.chapter.body)};
  }))
  .addNode("repairChapter",async s=>{
@@ -66,7 +66,7 @@ export function makeChapterPipeline(provider:ModelProvider,history:readonly Narr
    const patch=await once("repair-"+i,async()=>provider.generate({instructions:"只输出 JSON 数组，每项 quote 和 replacement。quote 必须与给出的审稿片段逐字相同。只解决明确重大问题，禁止改写其他段落。",context:JSON.stringify({references:s.context,body:chapter.body,issues})}));
    let next:string;try{next=applyEdits(chapter.body,patch,issues.map(x=>x.quote));}catch{break;}
    if(next===chapter.body)break;
-   const audit=await once("recheck-"+i,async()=>provider.generate({instructions:structuredReviewPrompt+ruleText(modules,"audit",s.scene,chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal,body:next})}));
+   const audit=await once("recheck-"+i,async()=>provider.generate({instructions:structuredReviewPrompt+ruleText(modules,"audit",[s.scene,...(s.extraScenes??[])],chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal,body:next})}));
    const result=parseReview(audit,next);
    // Refuse a patch that increases the number of grounded major findings, or yields invalid review.
    if(!result.structured||result.issues.filter(x=>x.severity==="major").length>=issues.length)break;

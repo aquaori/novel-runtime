@@ -77,7 +77,7 @@ if(instance)app.whenReady().then(()=>{
  win.webContents.on("will-navigate",event=>event.preventDefault());
  handler("novel:status",()=>{
  const jobId=store.getSetting("current-job"),job=jobId?store.job(jobId):undefined;
- return {project,projects:projects(),embedding:projectConfig().embeddingModel?store.embeddingStats(projectConfig().embeddingModel!):null,volumes:store.volumes(),working:store.workingCopy()??null,entities:store.entities(),constraints:store.constraints(),latestEvents:store.latestEvents(),usage:store.usage(jobId),findings:store.loadDraft("current")?auditCandidate(store.loadDraft("current")!,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints()):[],chapters:store.chapterList(),documents:store.documentList(),revision:store.revision(),account:demo?"Demo · 无网络":session?.email??(session?"Connected":null),branch,branches:branchList(),config:projectConfig(),demo,accounts:vault.profiles.map(p=>({id:p.registration.clientId,label:(p.registration.email??"ChatGPT")+" · "+p.registration.clientId.slice(-6),connected:!!p.session})),activeAccount:vault.activeId??null,draft:store.loadDraft("current")??null,job:job?{id:job.id,status:job.status,stages:Object.keys(job.stages),model:(job.input as TaskInput).model,review:(job.stages.review as {review?:string}|undefined)?.review,included:(job.stages.context as {included?:string[]}|undefined)?.included}:null,skill:modules.map(m=>m.id)};
+ return {project,projects:projects(),embedding:projectConfig().embeddingModel?store.embeddingStats(projectConfig().embeddingModel!):null,volumes:store.volumes(),working:store.workingCopy()??null,entities:store.entities(),constraints:store.constraints(),latestEvents:store.latestEvents(),usage:store.usage(jobId),findings:store.loadDraft("current")?auditCandidate(store.loadDraft("current")!,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints()):[],chapters:store.chapterList(),documents:store.documentList(),revision:store.revision(),account:demo?"Demo · 无网络":session?.email??(session?"Connected":null),branch,branches:branchList(),config:projectConfig(),demo,accounts:vault.profiles.map(p=>({id:p.registration.clientId,label:(p.registration.email??"ChatGPT")+" · "+p.registration.clientId.slice(-6),connected:!!p.session})),activeAccount:vault.activeId??null,draft:store.loadDraft("current")??null,job:job?{id:job.id,status:job.status,stages:Object.keys(job.stages),model:(job.input as TaskInput).model,recoverable:["failed","running","pending"].includes(job.status)&&!!(job.stages.write as {chapter?:{body?:string}}|undefined)?.chapter?.body,review:(job.stages.review as {review?:string}|undefined)?.review,included:(job.stages.context as {included?:string[]}|undefined)?.included}:null,skill:modules.map(m=>m.id)};
  });
  handler("novel:login",async a=>{
  if(demo)throw new Error("Demo mode");
@@ -157,7 +157,7 @@ if(instance)app.whenReady().then(()=>{
   const model=validateModel(a.model),goal=requireString(a.goal,10000),query=requireString(a.query,2000);
   if(!goal.trim()||!sceneTypes.includes(a.scene as Scene))throw new Error("Invalid chapter task");
   if(store.loadDraft("current"))throw new Error("Confirm or discard the existing draft before starting a new task");
-  const p=provider(model);const vectors=await semantic(query+" "+goal);const id=startTask(store,{model,goal,query,scene:a.scene,title:requireString(a.title,500),accountId:accountId()},modules,vectors);
+  const p=provider(model);const vectors=await semantic(query+" "+goal);const id=startTask(store,{model,goal,query,scene:a.scene,extraScenes:Array.isArray(a.extraScenes)?a.extraScenes.filter((x:unknown)=>sceneTypes.includes(x as Scene)).slice(0,3):[],title:requireString(a.title,500),accountId:accountId()},modules,vectors);
   return runTask(store,id,p,progress);
  });
  handler("novel:resume",async()=>{
@@ -165,6 +165,7 @@ if(instance)app.whenReady().then(()=>{
   if(!id||!job||!["running","failed","pending"].includes(job.status))throw new Error("No resumable task");
   const input=job.input as TaskInput;if(input.accountId&&input.accountId!==accountId())throw new Error("Reconnect the original account to resume");return runTask(store,id,provider(validateModel(input.model)),progress);
  });
+ handler("novel:recover",()=>{const id=store.getSetting("current-job");if(!id)throw Error("No interrupted task");return store.recoverJob(id);});
  handler("novel:discard",()=>{const id=store.getSetting("current-job");store.discardDraft("current",id);return true;});
  handler("novel:prepare",async a=>{
   const old=store.loadDraft("current");if(!old)throw new Error("No draft");if(old.expectedRevision!==store.revision()&&a.rebase!==true)throw new Error("Draft is stale; explicitly revalidate against current canon");
