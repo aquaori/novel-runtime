@@ -23,6 +23,7 @@ import {applyEdits,parseReview,structuredReviewPrompt} from "../src/review.js";
 import {OllamaEmbedding,fuseContext} from "../src/semantic.js";
 import {parseKnowledgeMeta} from "../src/knowledge.js";
 import {runCopilot,initializeProject} from "../src/copilot.js";
+import {proposeGraph} from "../src/graph-extraction.js";
 import {parsePlan,planImpact} from "../src/planner.js";
 import {auditStoryGraph,narrativeAnalytics} from "../src/story-graph.js";
 import {chooseProfile} from "../src/adaptive.js";
@@ -50,9 +51,9 @@ function handler(name:string,fn:(arg:any)=>unknown){
  if(busy)throw new Error("Another task is active");busy=true;controller=new AbortController();try{return await fn(arg);}finally{busy=false;controller=undefined;stage="";}});
 }
 function provider(model:string):ModelProvider{
- if(demo){return {async generate(req){if(req.instructions.includes("作者协作助手")&&req.instructions.includes("分类整理"))return JSON.stringify({description:"演示提案",change:{kind:"knowledge",documents:[{id:"demo-proposed",title:"演示资料",body:"示例整理结果",required:false,status:"proposed",category:"notes",effectiveChapter:0}]}});if(req.instructions.includes("作者协作助手"))return JSON.stringify({type:"answer",reply:"这是离线演示。正式模式可读取当前工程并提议修改。"});if(req.instructions.includes("历史摘要"))return "示例历史摘要，需作者核对。";if(req.instructions.includes("提取本章"))return "[]";if(req.instructions.includes("审稿"))return "示例审稿：已完成。";if(req.instructions.includes("拟定"))return "她回到家，发现一盏灯。";return "她推开门，屋里的灯还亮着。";}};}
+ if(demo){return {async generate(req){if(req.instructions.includes("作者协作助手")&&req.instructions.includes("分类整理"))return JSON.stringify({description:"演示提案",change:{kind:"knowledge",documents:[{id:"demo-proposed",title:"演示资料",body:"示例整理结果",required:false,status:"proposed",category:"notes",effectiveChapter:0}]}});if(req.instructions.includes("作者协作助手"))return JSON.stringify({type:"answer",reply:"这是离线演示。正式模式可读取当前工程并提议修改。"});if(req.instructions.includes("叙事图谱增量"))return "{}";if(req.instructions.includes("历史摘要"))return "示例历史摘要，需作者核对。";if(req.instructions.includes("提取本章"))return "[]";if(req.instructions.includes("审稿"))return "示例审稿：已完成。";if(req.instructions.includes("拟定"))return "她回到家，发现一盏灯。";return "她推开门，屋里的灯还亮着。";}};}
  if(!catalog.has(model))throw new Error("Choose a model from the current account catalog");
- return new ResponsesProvider(access,model,fetch,controller?.signal,text=>{if(stage==="write"&&!win.isDestroyed())win.webContents.send("novel:delta",text);},(u,tag)=>store.recordUsage(["benchmark","historical-extract","copilot","initialize","summary","historical-revision"].includes(stage)?undefined:store.getSetting("current-job"),tag??stage,model,u));
+ return new ResponsesProvider(access,model,fetch,controller?.signal,text=>{if(stage==="write"&&!win.isDestroyed())win.webContents.send("novel:delta",text);},(u,tag)=>store.recordUsage(["benchmark","historical-extract","copilot","initialize","summary","historical-revision","graph-extract"].includes(stage)?undefined:store.getSetting("current-job"),tag??stage,model,u));
 }
 function validateModel(model:unknown){return requireString(model,200);}
 async function semantic(query:string){const cfg=projectConfig();if(!cfg.embeddingModel)return [];return store.semanticContext(query,cfg.recentChapters,new OllamaEmbedding(cfg.embeddingModel),controller?.signal);}
@@ -88,6 +89,7 @@ if(instance)app.whenReady().then(()=>{
  handler("novel:copilot",async a=>{progress("copilot");return runCopilot(store,new BudgetProvider(provider(validateModel(a.model)),projectConfig().requestBudget??48000),requireString(a.message,12000),a.maxCalls??5);});
  handler("novel:initialize",async a=>{progress("initialize");return initializeProject(store,new BudgetProvider(provider(validateModel(a.model)),projectConfig().requestBudget??48000),a.ids);});
  handler("novel:proposal",a=>{const id=requireString(a.id,100);if(a.approved===true)store.applyProposal(id,true);else if(a.reject===true)store.setProposalStatus(id,"rejected");else throw Error("Confirm proposal decision");return true;});
+ handler("novel:graphExtract",async a=>{progress("graph-extract");return proposeGraph(store,new BudgetProvider(provider(validateModel(a.model)),projectConfig().requestBudget??48000),a.start,a.end);});
  handler("novel:storyGraph",a=>store.setStoryGraph(a.graph,a.revision,a.approved===true));
  handler("novel:summaryGenerate",async a=>{const chapters=store.chapterRange(a.start,a.end),revision=store.revision();progress("summary");const text=await new BudgetProvider(provider(validateModel(a.model)),projectConfig().requestBudget??48000).generate({instructions:"生成历史摘要。只基于给定原文，保留人物状态、因果、未回收伏笔与出处章节。不得编造。",context:JSON.stringify(chapters)});return {text,revision};});
  handler("novel:summarySave",a=>store.saveSummary({id:requireString(a.id,100),start:a.start,end:a.end,text:requireString(a.text,12000)},a.revision,a.approved===true));

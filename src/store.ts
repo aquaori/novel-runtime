@@ -429,7 +429,7 @@ export class NovelStore {
       }
       const constraints=this.getSetting("constraints");if(constraints!==undefined)target.setSetting("constraints",constraints);
       const graph=this.storyGraph(),points=graph.points.filter(p=>p.chapter<=through),ids=new Set(points.map(p=>p.id));
-      target.setSetting("story-graph",JSON.stringify({...graph,points:points.map(p=>({...p,causes:p.causes.filter(id=>ids.has(id))})),revelations:graph.revelations.filter(r=>ids.has(r.point)&&ids.has(r.sourcePoint)),foreshadows:graph.foreshadows.filter(f=>ids.has(f.setup)).map(f=>({...f,payoff:f.payoff&&ids.has(f.payoff)?f.payoff:undefined}))}));
+      target.setSetting("story-graph",JSON.stringify({...graph,points:points.map(p=>({...p,causes:p.causes.filter(id=>ids.has(id))})),revelations:graph.revelations.filter(r=>ids.has(r.point)&&ids.has(r.sourcePoint)),knowledgeUses:(graph.knowledgeUses??[]).filter(r=>ids.has(r.point)),foreshadows:graph.foreshadows.filter(f=>ids.has(f.setup)).map(f=>({...f,payoff:f.payoff&&ids.has(f.payoff)?f.payoff:undefined}))}));
       target.setSetting("memory-v1",JSON.stringify(this.summaries().filter(s=>s.end<=through)));
       target.setSetting("history-review",JSON.stringify(this.pendingHistoryReview().filter(n=>n<=through)));
       target.setSetting("forked-at",String(through));
