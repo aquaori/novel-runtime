@@ -12,8 +12,8 @@ export function validateEntities(raw:unknown):EntityLink[]{
  for(const x of rows)if(x.related.some(id=>!ids.has(id)))throw Error("Unknown related entity");
  return rows;
 }
-const norm=(s:string)=>s.normalize("NFKC").toLowerCase();
-function grams(s:string){
+export const norm=(s:string)=>s.normalize("NFKC").toLowerCase();
+export function grams(s:string){
  const out=new Set<string>();
  for(const run of norm(s).match(/\p{Script=Han}+|[\p{L}\p{N}]+/gu)??[]){
   const chars=[...run];if(chars.length<2)continue;
@@ -62,4 +62,18 @@ export function rankRecords(records:ContextRecord[],query:string,options:Retriev
   }
  }
  return result.sort((a,b)=>Number(b.required)-Number(a.required)||b.score-a.score||a.id.localeCompare(b.id));
+}
+
+export function indexTerms(text:string){return [...grams(text)].join(" ");}
+export function queryTerms(query:string,entities:EntityLink[]){
+ const q=expandQuery(query,entities),words=new Set<string>();
+ // Entity aliases and dependencies outrank free-form goal terms.
+ for(const t of q.terms.slice().reverse())for(const g of grams(t))words.add(g);
+ for(const g of q.grams)words.add(g);
+ return [...words].slice(0,160);
+}
+export function scoreChunk(text:string,query:string,entities:EntityLink[]){
+ const q=expandQuery(query,entities),n=norm(text),matches=q.terms.filter(t=>n.includes(norm(t)));
+ const g=grams(text);let overlap=0;for(const token of q.grams)if(g.has(token))overlap++;
+ return {score:matches.length*5+overlap/Math.max(1,q.grams.size)*8,reason:[...matches.map(t=>"match:"+t),...(overlap?["bigram:"+overlap]:[])]};
 }

@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { projectNarrative, eventKey, type NarrativeEvent } from "./narrative.js";
 import type { ContextRecord } from "./context.js";
-import {rankRecords,expandQuery,validateEntities,type EntityLink} from "./retrieval.js";
+import {rankRecords,expandQuery,validateEntities,indexTerms,queryTerms,scoreChunk,splitText,type EntityLink} from "./retrieval.js";
 import {checkConstraints,validateConstraints,type Constraint} from "./constraints.js";
 import {parseVolumes,type Volume} from "./library.js";
 
@@ -27,18 +27,34 @@ export class NovelStore {
       CREATE INDEX IF NOT EXISTS events_chapter ON events(chapter);
       CREATE TABLE IF NOT EXISTS draft_versions (id INTEGER PRIMARY KEY, chapter INTEGER NOT NULL, payload TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS model_usage (id INTEGER PRIMARY KEY, job TEXT, stage TEXT, model TEXT, input INTEGER, output INTEGER, total INTEGER, at INTEGER);
+      CREATE TABLE IF NOT EXISTS chunks (id INTEGER PRIMARY KEY, parent TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, text TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS chunks_parent ON chunks(parent);
+      CREATE VIRTUAL TABLE IF NOT EXISTS chunk_search USING fts5(terms);
     `);
     if(this.getSetting("latest-events-v1")!=="ready"){
       this.db.exec("BEGIN IMMEDIATE");try{this.db.exec("DELETE FROM latest_events");for(const e of this.events())this.projectEvent(e);this.setSetting("latest-events-v1","ready");this.db.exec("COMMIT");}catch(e){this.db.exec("ROLLBACK");this.db.close();throw e;}
     }
+    if(this.getSetting("chunk-index-v1")!=="ready"){
+      this.db.exec("BEGIN IMMEDIATE");try{
+        this.db.exec("DELETE FROM chunk_search; DELETE FROM chunks");
+        for(const d of this.documents())this.indexChunks(d.id,d.title+"\n"+d.body);
+        for(const c of this.chapters())this.indexChunks("chapter:"+c.number,c.title+"\n"+c.body);
+        this.setSetting("chunk-index-v1","ready");this.db.exec("COMMIT");
+      }catch(e){this.db.exec("ROLLBACK");this.db.close();throw e;}
+    }
   }
   close(){this.db.close();}
+  chapterList(){return this.db.prepare("SELECT number,title,length(body) AS chars FROM chapters ORDER BY number").all().map(r=>({number:Number(r.number),title:String(r.title),chars:Number(r.chars)}));}
+  chapter(number:number):Chapter|undefined{const r=this.db.prepare("SELECT number,title,body FROM chapters WHERE number=?").get(number);return r?{number:Number(r.number),title:String(r.title),body:String(r.body)}:undefined;}
+  documentList(){return this.db.prepare("SELECT id,title,required,length(body) AS chars FROM documents ORDER BY id").all().map(r=>({id:String(r.id),title:String(r.title),required:Boolean(r.required),chars:Number(r.chars)}));}
+  document(id:string){const r=this.db.prepare("SELECT * FROM documents WHERE id=?").get(id);return r?{id:String(r.id),title:String(r.title),body:String(r.body),required:Boolean(r.required)}:undefined;}
   chapterCount(){return Number(this.db.prepare("SELECT COUNT(*) AS n FROM chapters").get()!.n);}
   volumes():Volume[]{const s=this.getSetting("volumes");return s?parseVolumes(JSON.parse(s)):[];}
-  setVolumes(raw:unknown){const v=parseVolumes(raw);this.setSetting("volumes",JSON.stringify(v));}
+  setVolumes(raw:unknown){const v=parseVolumes(raw);this.db.exec("BEGIN IMMEDIATE");try{this.setSetting("volumes",JSON.stringify(v));this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");}catch(e){this.db.exec("ROLLBACK");throw e;}}
   workingCopy():WorkingCopy|undefined{const s=this.getSetting("working-copy");return s?JSON.parse(s):undefined;}
   saveWorkingCopy(title:string,body:string,number:number){
    if(number!==this.chapterCount()+1||typeof title!=="string"||title.length>500||typeof body!=="string"||body.length>1000000)throw Error("Stale working copy");
+   const candidate=this.loadDraft("current");if(candidate?.chapter.number===number&&candidate.chapter.title===title&&candidate.chapter.body===body){this.clearWorkingCopy();return;}
    this.setSetting("working-copy",JSON.stringify({number,title,body,revision:this.revision(),updatedAt:Date.now()}));
   }
   clearWorkingCopy(){this.db.prepare("DELETE FROM settings WHERE key='working-copy'").run();}
@@ -83,7 +99,7 @@ export class NovelStore {
     try{
       const result=this.db.prepare("DELETE FROM documents WHERE id=?").run(id);
       if(!result.changes)throw new Error("Unknown document");
-      this.db.prepare("DELETE FROM search WHERE id=?").run(id);
+      this.db.prepare("DELETE FROM search WHERE id=?").run(id);this.deleteChunks(id);
       this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");
     }catch(e){this.db.exec("ROLLBACK");throw e;}
   }
@@ -105,7 +121,7 @@ export class NovelStore {
   setConstraints(raw:unknown){const rules=validateConstraints(raw);this.db.exec("BEGIN IMMEDIATE");try{this.setSetting("constraints",JSON.stringify(rules));this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");}catch(e){this.db.exec("ROLLBACK");throw e;}}
 
   putDocument(id:string,title:string,body:string,required=false){
-    if(!id || (id.startsWith("chapter:") || id.startsWith("state:") || id.startsWith("runtime-")) || !title || !body.trim()) throw new Error("Invalid document");
+    if(!id || (id.startsWith("chapter:") || id.startsWith("state:") || id.startsWith("runtime-") || id.startsWith("chunk:")) || !title || !body.trim()) throw new Error("Invalid document");
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db.prepare("INSERT INTO documents VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,body=excluded.body,required=excluded.required").run(id,title,body,Number(required));
@@ -113,11 +129,43 @@ export class NovelStore {
       this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");
     } catch(e){this.db.exec("ROLLBACK");throw e;}
   }
-  private index(id:string,text:string){this.db.prepare("DELETE FROM search WHERE id=?").run(id);this.db.prepare("INSERT INTO search VALUES(?,?)").run(id,text);}
+  private deleteChunks(id:string){this.db.prepare("DELETE FROM chunk_search WHERE rowid IN (SELECT id FROM chunks WHERE parent=?)").run(id);this.db.prepare("DELETE FROM chunks WHERE parent=?").run(id);}
+  private indexChunks(id:string,text:string){
+   this.deleteChunks(id);
+   const insert=this.db.prepare("INSERT INTO chunks(parent,start,end,text) VALUES(?,?,?,?)"),fts=this.db.prepare("INSERT INTO chunk_search(rowid,terms) VALUES(?,?)");
+   for(const c of splitText(text)){const row=insert.run(id,c.start,c.end,c.text);fts.run(row.lastInsertRowid,indexTerms(c.text));}
+  }
+  private index(id:string,text:string){this.db.prepare("DELETE FROM search WHERE id=?").run(id);this.db.prepare("INSERT INTO search VALUES(?,?)").run(id,text);this.indexChunks(id,text);}
+  private indexedContext(query:string,recent:number):ContextRecord[]{
+    const entities=this.entities(),expanded=expandQuery(query,entities),terms=queryTerms(query,entities),out:ContextRecord[]=[],seen=new Set<string>(),recentIds=new Set<number>();
+    for(const row of this.db.prepare("SELECT id,title,body FROM documents WHERE required=1 ORDER BY id").all()){
+      const id=String(row.id);seen.add(id);out.push({id,source:"document:"+id,text:String(row.title)+"\n"+String(row.body),required:true,score:100,layer:"rules",reason:["author-required"]});
+    }
+    const rows=this.db.prepare("SELECT number,title,body FROM chapters ORDER BY number DESC LIMIT ?").all(Math.max(1,Math.min(10,recent))).reverse();
+    for(let i=0;i<rows.length;i++){const row=rows[i],number=Number(row.number),id="chapter:"+number;seen.add(id);recentIds.add(number);out.push({id,source:id,text:String(row.title)+"\n"+String(row.body),required:true,score:50-i,layer:"recent",reason:["recent-chapter"]});}
+    if(terms.length){
+      const q=terms.map(t=>'"'+t.replaceAll('"','""')+'"').join(" OR ");
+      const matches=this.db.prepare("SELECT c.*,bm25(chunk_search) AS rank FROM chunk_search JOIN chunks c ON c.id=chunk_search.rowid WHERE chunk_search MATCH ? ORDER BY rank,c.id LIMIT 180").all(q);
+      for(const row of matches){
+        const parent=String(row.parent);if(seen.has(parent))continue;
+        const text=String(row.text),start=Number(row.start),end=Number(row.end),r=scoreChunk(text,query,entities);
+        if(r.score<=0)continue;
+        const source=(parent.startsWith("chapter:")?parent:"document:"+parent)+"#"+start+"-"+end;
+        out.push({id:"chunk:"+JSON.stringify([parent,start]),source,text,required:false,score:r.score+Math.min(5,Math.abs(Number(row.rank))),layer:"history",reason:["indexed-chunk",...r.reason]});
+      }
+    }
+    for(const e of this.latestEvents()){
+      const text=JSON.stringify({entity:e.entityId,kind:e.kind??"state",field:e.field,value:e.value,quote:e.source.quote});
+      const match=expanded.terms.filter(t=>text.includes(t)).length,active=e.kind==="foreshadowing"&&e.value!=="resolved";
+      if(match||active||recentIds.has(e.chapter))out.push({id:"state:"+e.id,source:"chapter:"+e.chapter,text,required:false,score:20+match*5+(active?5:0),layer:"state",reason:active?["unresolved-foreshadowing"]:["state-match"]});
+    }
+    return out;
+  }
   entities():EntityLink[]{const raw=this.getSetting("entities");return raw?validateEntities(JSON.parse(raw)):[];}
   setEntities(raw:unknown){const e=validateEntities(raw);this.db.exec("BEGIN IMMEDIATE");try{this.setSetting("entities",JSON.stringify(e));this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");}catch(err){this.db.exec("ROLLBACK");throw err;}}
   context(query:string,recent=2,enhanced=false):ContextRecord[]{
-    const entities=enhanced?this.entities():[];
+    if(enhanced)return this.indexedContext(query,recent);
+    const entities:EntityLink[]=[];
     const expanded=expandQuery(query,entities);
     if(enhanced)query=expanded.terms.join(" ");
     const selected=new Map<string,ContextRecord>();

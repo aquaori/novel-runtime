@@ -74,7 +74,7 @@ if(instance)app.whenReady().then(()=>{
  win.webContents.on("will-navigate",event=>event.preventDefault());
  handler("novel:status",()=>{
  const jobId=store.getSetting("current-job"),job=jobId?store.job(jobId):undefined;
- return {project,projects:projects(),volumes:store.volumes(),working:store.workingCopy()??null,entities:store.entities(),constraints:store.constraints(),latestEvents:store.latestEvents(),usage:store.usage(jobId),findings:store.loadDraft("current")?auditCandidate(store.loadDraft("current")!,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints()):[],chapters:store.chapters(),documents:store.documents(),revision:store.revision(),account:demo?"Demo · 无网络":session?.email??(session?"Connected":null),branch,branches:branchList(),config:projectConfig(),demo,accounts:vault.profiles.map(p=>({id:p.registration.clientId,label:(p.registration.email??"ChatGPT")+" · "+p.registration.clientId.slice(-6),connected:!!p.session})),activeAccount:vault.activeId??null,draft:store.loadDraft("current")??null,job:job?{id:job.id,status:job.status,stages:Object.keys(job.stages),model:(job.input as TaskInput).model,review:(job.stages.review as {review?:string}|undefined)?.review,included:(job.stages.context as {included?:string[]}|undefined)?.included}:null,skill:modules.map(m=>m.id)};
+ return {project,projects:projects(),volumes:store.volumes(),working:store.workingCopy()??null,entities:store.entities(),constraints:store.constraints(),latestEvents:store.latestEvents(),usage:store.usage(jobId),findings:store.loadDraft("current")?auditCandidate(store.loadDraft("current")!,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints()):[],chapters:store.chapterList(),documents:store.documentList(),revision:store.revision(),account:demo?"Demo · 无网络":session?.email??(session?"Connected":null),branch,branches:branchList(),config:projectConfig(),demo,accounts:vault.profiles.map(p=>({id:p.registration.clientId,label:(p.registration.email??"ChatGPT")+" · "+p.registration.clientId.slice(-6),connected:!!p.session})),activeAccount:vault.activeId??null,draft:store.loadDraft("current")??null,job:job?{id:job.id,status:job.status,stages:Object.keys(job.stages),model:(job.input as TaskInput).model,review:(job.stages.review as {review?:string}|undefined)?.review,included:(job.stages.context as {included?:string[]}|undefined)?.included}:null,skill:modules.map(m=>m.id)};
  });
  handler("novel:login",async a=>{
  if(demo)throw new Error("Demo mode");
@@ -106,6 +106,8 @@ if(instance)app.whenReady().then(()=>{
  }
  openProject(id);return true;
  });
+ handler("novel:readChapter",a=>{if(!Number.isSafeInteger(a)||a<1)throw Error("Invalid chapter number");const c=store.chapter(a);if(!c)throw Error("Unknown chapter");return c;});
+ handler("novel:readDocument",a=>{const d=store.document(requireString(a,200));if(!d)throw Error("Unknown document");return d;});
  handler("novel:volumes",a=>{store.setVolumes(a);return true;});
  handler("novel:entities",a=>{store.setEntities(a);return true;});
  handler("novel:constraints",a=>{store.setConstraints(a);return true;});
@@ -161,13 +163,13 @@ if(instance)app.whenReady().then(()=>{
  });
  handler("novel:discard",()=>{const id=store.getSetting("current-job");store.discardDraft("current",id);return true;});
  handler("novel:prepare",async a=>{
-  const old=store.loadDraft("current");if(!old)throw new Error("No draft");if(old.expectedRevision!==store.revision())throw new Error("Draft is stale");
+  const old=store.loadDraft("current");if(!old)throw new Error("No draft");if(old.expectedRevision!==store.revision()&&a.rebase!==true)throw new Error("Draft is stale; explicitly revalidate against current canon");
   const chapter={...old.chapter,body:requireString(a.body),title:requireString(a.title,500)};
   const p=provider(validateModel(a.model)),compiled=compileContext(store.context(requireString(a.query,2000),projectConfig().recentChapters,true),projectConfig().contextBudget,projectConfig().tokenBudget);
   progress("review");
   const review=await p.generate({instructions:structuredReviewPrompt,context:JSON.stringify({references:compiled.text,chapter})});
   progress("extract");
-  const c={...await prepareCandidate(p,chapter,old.expectedRevision,compiled.text),review,included:compiled.included,trace:compiled.trace,estimatedTokens:compiled.estimatedTokens,report:parseReview(review,chapter.body)};
+  const c={...await prepareCandidate(p,chapter,store.revision(),compiled.text),review,included:compiled.included,trace:compiled.trace,estimatedTokens:compiled.estimatedTokens,report:parseReview(review,chapter.body)};
   store.saveDraft("current",c);return {candidate:c,review,included:compiled.included,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints())};
  });
  handler("novel:revise",async a=>{
@@ -203,7 +205,7 @@ if(instance)app.whenReady().then(()=>{
  handler("novel:commit",a=>{
   const c=store.loadDraft("current");if(!c||a.approved!==true||requireString(a.body)!==c.chapter.body||requireString(a.title,500)!==c.chapter.title)throw new Error("Confirm the exact audited draft");
   if(auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints()).some(f=>f.severity==="error"))throw new Error("Draft has blocking findings");
-  store.commit("current",true,store.getSetting("current-job"));return store.chapters();
+  store.commit("current",true,store.getSetting("current-job"));return store.chapterList();
  });
  handler("novel:manual",a=>{
   const jobId=store.getSetting("current-job"),job=jobId?store.job(jobId):undefined,old=store.loadDraft("current");

@@ -26,7 +26,7 @@ export function compileContext(records: readonly ContextRecord[], budget: number
     ids.add(r.id);
   }
   const ordered = [...records].sort((a,b) => Number(b.required)-Number(a.required) || b.score-a.score || a.id.localeCompare(b.id));
-  const parts: string[] = [], included: string[] = [], omitted: string[] = [];
+  const parts: {record:ContextRecord;part:string}[] = [], included: string[] = [], omitted: string[] = [];
   let used = 0, tokens=0;
   const trace:CompiledContext['trace']=[];
   for (const r of ordered) {
@@ -38,7 +38,9 @@ export function compileContext(records: readonly ContextRecord[], budget: number
       if (r.required) throw new Error("Required context exceeds budget: "+r.id);
       omitted.push(r.id); continue;
     }
-    parts.push(part); included.push(r.id); used += cost; tokens+=tc;
+    parts.push({record:r,part}); included.push(r.id); used += cost; tokens+=tc;
   }
-  return {text:parts.join(""), included, omitted, estimatedUnits:used,estimatedTokens:tokens,trace};
+  const layerOrder={rules:0,outline:1,state:2,history:3,recent:4};
+  parts.sort((a,b)=>layerOrder[a.record.layer??"history"]-layerOrder[b.record.layer??"history"]||(a.record.layer==="recent"&&b.record.layer==="recent"?Number(a.record.id.split(":")[1])-Number(b.record.id.split(":")[1]):0));
+  return {text:parts.map(x=>x.part).join(""), included, omitted, estimatedUnits:used,estimatedTokens:tokens,trace};
 }
