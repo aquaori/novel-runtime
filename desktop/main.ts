@@ -22,6 +22,10 @@ import {ProjectLibrary,parseImportedChapter} from "../src/library.js";
 import {applyEdits,parseReview,structuredReviewPrompt} from "../src/review.js";
 import {OllamaEmbedding,fuseContext} from "../src/semantic.js";
 import {parseKnowledgeMeta} from "../src/knowledge.js";
+import {runCopilot,initializeProject} from "../src/copilot.js";
+import {parsePlan,planImpact} from "../src/planner.js";
+import {auditStoryGraph,narrativeAnalytics} from "../src/story-graph.js";
+import {chooseProfile} from "../src/adaptive.js";
 import {benchmarkTasks,runBenchmark,maxBenchCalls,type BenchMode} from "../src/benchmark.js";
 const dir=dirname(fileURLToPath(import.meta.url));
 let store:NovelStore,win:BrowserWindow,session:Session|undefined,hostId:string, busy=false;
@@ -46,9 +50,9 @@ function handler(name:string,fn:(arg:any)=>unknown){
  if(busy)throw new Error("Another task is active");busy=true;controller=new AbortController();try{return await fn(arg);}finally{busy=false;controller=undefined;stage="";}});
 }
 function provider(model:string):ModelProvider{
- if(demo){return {async generate(req){if(req.instructions.includes("提取本章"))return "[]";if(req.instructions.includes("审稿"))return "示例审稿：已完成。";if(req.instructions.includes("拟定"))return "她回到家，发现一盏灯。";return "她推开门，屋里的灯还亮着。";}};}
+ if(demo){return {async generate(req){if(req.instructions.includes("作者协作助手")&&req.instructions.includes("分类整理"))return JSON.stringify({description:"演示提案",change:{kind:"knowledge",documents:[{id:"demo-proposed",title:"演示资料",body:"示例整理结果",required:false,status:"proposed",category:"notes",effectiveChapter:0}]}});if(req.instructions.includes("作者协作助手"))return JSON.stringify({type:"answer",reply:"这是离线演示。正式模式可读取当前工程并提议修改。"});if(req.instructions.includes("历史摘要"))return "示例历史摘要，需作者核对。";if(req.instructions.includes("提取本章"))return "[]";if(req.instructions.includes("审稿"))return "示例审稿：已完成。";if(req.instructions.includes("拟定"))return "她回到家，发现一盏灯。";return "她推开门，屋里的灯还亮着。";}};}
  if(!catalog.has(model))throw new Error("Choose a model from the current account catalog");
- return new ResponsesProvider(access,model,fetch,controller?.signal,text=>{if(stage==="write"&&!win.isDestroyed())win.webContents.send("novel:delta",text);},u=>store.recordUsage(stage==="benchmark"||stage==="historical-extract"?undefined:store.getSetting("current-job"),stage,model,u));
+ return new ResponsesProvider(access,model,fetch,controller?.signal,text=>{if(stage==="write"&&!win.isDestroyed())win.webContents.send("novel:delta",text);},(u,tag)=>store.recordUsage(["benchmark","historical-extract","copilot","initialize","summary","historical-revision"].includes(stage)?undefined:store.getSetting("current-job"),tag??stage,model,u));
 }
 function validateModel(model:unknown){return requireString(model,200);}
 async function semantic(query:string){const cfg=projectConfig();if(!cfg.embeddingModel)return [];return store.semanticContext(query,cfg.recentChapters,new OllamaEmbedding(cfg.embeddingModel),controller?.signal);}
@@ -76,9 +80,29 @@ if(instance)app.whenReady().then(()=>{
  win=new BrowserWindow({width:1280,height:860,webPreferences:{preload:join(dir,"preload.cjs"),contextIsolation:true,nodeIntegration:false,sandbox:true}});
  win.webContents.setWindowOpenHandler(()=>({action:"deny"}));
  win.webContents.on("will-navigate",event=>event.preventDefault());
+ handler("novel:studioStatus",()=>{
+ const graph=store.storyGraph();return {revision:store.revision(),plan:store.plan(),planVersions:store.planVersions(),messages:store.copilotMessages(),proposals:store.pendingProposals(),graph,graphIssues:auditStoryGraph(graph,n=>store.chapter(n)?.body,store.chapterCount()),analytics:narrativeAnalytics(graph,store.chapterList()),summaries:store.summaryStatus(),historyReview:store.pendingHistoryReview(),chapters:store.chapterList(),documents:store.documentList(),entities:store.entities(),constraints:store.constraints(),volumes:store.volumes()};
+ });
+ handler("novel:planImpact",a=>{if(a.revision!==store.revision())throw Error("Stale outline");return planImpact(store.plan(),parsePlan(a.nodes),store.chapterCount());});
+ handler("novel:planSave",a=>store.setPlan(a.nodes,a.revision,a.approved===true));
+ handler("novel:copilot",async a=>{progress("copilot");return runCopilot(store,new BudgetProvider(provider(validateModel(a.model)),projectConfig().requestBudget??48000),requireString(a.message,12000),a.maxCalls??5);});
+ handler("novel:initialize",async a=>{progress("initialize");return initializeProject(store,new BudgetProvider(provider(validateModel(a.model)),projectConfig().requestBudget??48000),a.ids);});
+ handler("novel:proposal",a=>{const id=requireString(a.id,100);if(a.approved===true)store.applyProposal(id,true);else if(a.reject===true)store.setProposalStatus(id,"rejected");else throw Error("Confirm proposal decision");return true;});
+ handler("novel:storyGraph",a=>store.setStoryGraph(a.graph,a.revision,a.approved===true));
+ handler("novel:summaryGenerate",async a=>{const chapters=store.chapterRange(a.start,a.end),revision=store.revision();progress("summary");const text=await new BudgetProvider(provider(validateModel(a.model)),projectConfig().requestBudget??48000).generate({instructions:"生成历史摘要。只基于给定原文，保留人物状态、因果、未回收伏笔与出处章节。不得编造。",context:JSON.stringify(chapters)});return {text,revision};});
+ handler("novel:summarySave",a=>store.saveSummary({id:requireString(a.id,100),start:a.start,end:a.end,text:requireString(a.text,12000)},a.revision,a.approved===true));
+ handler("novel:summaryDelete",a=>{store.deleteSummary(requireString(a.id,100),a.revision,a.approved===true);return true;});
+ handler("novel:canonVersions",a=>{if(!Number.isSafeInteger(a)||a<1)throw Error("Invalid chapter");return store.canonVersions(a);});
+ handler("novel:historyRevision",async a=>{const old=store.chapter(a.number);if(!old||a.revision!==store.revision())throw Error("Stale historical chapter");const chapter={...old,title:requireString(a.title,500),body:requireString(a.body)};const cfg=projectConfig();let candidate:Candidate;
+ if(a.extract===true){progress("historical-revision");candidate=await prepareCandidate(new BudgetProvider(provider(validateModel(a.model)),cfg.requestBudget??48000),chapter,store.revision(),compileContext(store.historicalContext(old.number),cfg.contextBudget,cfg.tokenBudget).text);}else{const prior=store.events().filter(e=>e.chapter===old.number);if(prior.some(e=>!chapter.body.includes(e.source.quote)))throw Error("Original event evidence changed; re-extract state");candidate={chapter,events:prior.map(e=>({...e,status:"draft"})),expectedRevision:store.revision()};}
+ const impact=store.historicalImpact(candidate);return {candidate,impact};});
+ handler("novel:historyImpact",a=>store.historicalImpact(a));
+ handler("novel:historyCommit",a=>{if(!a.candidate||!Array.isArray(a.candidate.events)||a.candidate.events.length>100)throw Error("Invalid candidate");return store.reviseCanon(a.candidate,a.approved===true);});
+ handler("novel:historyAcknowledge",a=>{store.acknowledgeHistory(a.number,a.revision,a.approved===true);return true;});
+ handler("novel:taskTrace",()=>{const id=store.getSetting("current-job"),job=id?store.job(id):undefined;if(!job)return null;const input=job.input as TaskInput;return {id:job.id,status:job.status,profile:input.profile??"standard",stages:Object.entries(job.stages).map(([name,value])=>({name,value}))};});
  handler("novel:status",()=>{
  const jobId=store.getSetting("current-job"),job=jobId?store.job(jobId):undefined;
- return {project,projects:projects(),embedding:projectConfig().embeddingModel?store.embeddingStats(projectConfig().embeddingModel!):null,volumes:store.volumes(),working:store.workingCopy()??null,entities:store.entities(),constraints:store.constraints(),latestEvents:store.latestEvents(),usage:store.usage(jobId),findings:store.loadDraft("current")?auditCandidate(store.loadDraft("current")!,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints()):[],chapters:store.chapterList(),documents:store.documentList(),revision:store.revision(),account:demo?"Demo · 无网络":session?.email??(session?"Connected":null),branch,branches:branchList(),config:projectConfig(),demo,accounts:vault.profiles.map(p=>({id:p.registration.clientId,label:(p.registration.email??"ChatGPT")+" · "+p.registration.clientId.slice(-6),connected:!!p.session})),activeAccount:vault.activeId??null,draft:store.loadDraft("current")??null,job:job?{id:job.id,status:job.status,stages:Object.keys(job.stages),model:(job.input as TaskInput).model,recoverable:["failed","running","pending"].includes(job.status)&&!!(job.stages.write as {chapter?:{body?:string}}|undefined)?.chapter?.body,review:(job.stages.review as {review?:string}|undefined)?.review,included:(job.stages.context as {included?:string[]}|undefined)?.included}:null,skill:modules.map(m=>m.id)};
+ return {project,historyReview:store.pendingHistoryReview(),projects:projects(),embedding:projectConfig().embeddingModel?store.embeddingStats(projectConfig().embeddingModel!):null,volumes:store.volumes(),working:store.workingCopy()??null,entities:store.entities(),constraints:store.constraints(),latestEvents:store.latestEvents(),usage:store.usage(jobId),findings:store.loadDraft("current")?auditCandidate(store.loadDraft("current")!,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints()):[],chapters:store.chapterList(),documents:store.documentList(),revision:store.revision(),account:demo?"Demo · 无网络":session?.email??(session?"Connected":null),branch,branches:branchList(),config:projectConfig(),demo,accounts:vault.profiles.map(p=>({id:p.registration.clientId,label:(p.registration.email??"ChatGPT")+" · "+p.registration.clientId.slice(-6),connected:!!p.session})),activeAccount:vault.activeId??null,draft:store.loadDraft("current")??null,job:job?{id:job.id,status:job.status,stages:Object.keys(job.stages),model:(job.input as TaskInput).model,recoverable:["failed","running","pending"].includes(job.status)&&!!(job.stages.write as {chapter?:{body?:string}}|undefined)?.chapter?.body,review:(job.stages.review as {review?:string}|undefined)?.review,included:(job.stages.context as {included?:string[]}|undefined)?.included}:null,skill:modules.map(m=>m.id)};
  });
  handler("novel:login",async a=>{
  if(demo)throw new Error("Demo mode");
@@ -158,7 +182,7 @@ if(instance)app.whenReady().then(()=>{
   const model=validateModel(a.model),goal=requireString(a.goal,10000),query=requireString(a.query,2000);
   if(!goal.trim()||!sceneTypes.includes(a.scene as Scene))throw new Error("Invalid chapter task");
   if(store.loadDraft("current"))throw new Error("Confirm or discard the existing draft before starting a new task");
-  const p=provider(model);const vectors=await semantic(query+" "+goal);const id=startTask(store,{model,goal,query,scene:a.scene,extraScenes:Array.isArray(a.extraScenes)?a.extraScenes.filter((x:unknown)=>sceneTypes.includes(x as Scene)).slice(0,3):[],title:requireString(a.title,500),accountId:accountId()},modules,vectors);
+  chooseProfile(a.profile,[a.scene]);const p=provider(model);const vectors=await semantic(query+" "+goal);const id=startTask(store,{model,goal,query,scene:a.scene,extraScenes:Array.isArray(a.extraScenes)?a.extraScenes.filter((x:unknown)=>sceneTypes.includes(x as Scene)).slice(0,3):[],title:requireString(a.title,500),accountId:accountId(),profile:a.profile===undefined?"standard":a.profile},modules,vectors);
   return runTask(store,id,p,progress);
  });
  handler("novel:resume",async()=>{
