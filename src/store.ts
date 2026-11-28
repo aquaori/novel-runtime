@@ -14,7 +14,7 @@ import {digestChapters,parseMemory,type MemorySummary} from "./memory.js";
 
 export interface WorkingCopy {number:number;title:string;body:string;revision:number;updatedAt:number;}
 export interface Chapter { number: number; title: string; body: string; }
-export interface Candidate { chapter: Chapter; events: NarrativeEvent[]; expectedRevision: number; review?:string; included?:string[]; trace?:import("./context.js").CompiledContext["trace"]; estimatedTokens?:number; report?:import("./review.js").ReviewReport; }
+export interface Candidate { chapter: Chapter; events: NarrativeEvent[]; expectedRevision: number; review?:string; included?:string[]; trace?:import("./context.js").CompiledContext["trace"]; estimatedTokens?:number; report?:import("./review.js").ReviewReport; graph?:StoryGraph; }
 export class NovelStore {
   private readonly db: DatabaseSync;
   constructor(path: string) {
@@ -85,6 +85,19 @@ export class NovelStore {
     const next=this.summaries().filter(s=>s.id!==id);
     if(next.length===this.summaries().length)throw Error("Unknown summary");
     this.db.exec("BEGIN IMMEDIATE");try{this.setSetting("memory-v1",JSON.stringify(next));this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");}catch(e){this.db.exec("ROLLBACK");throw e;}
+  }
+  validateCandidateGraph(candidate:Candidate){
+    if(!candidate.graph)return [];
+    const graph=parseStoryGraph(candidate.graph),existing=this.storyGraph();
+    // Model-generated increment may never remove or alter confirmed annotations.
+    for(const key of ["places","routes","points","revelations","foreshadows","knowledgeUses"] as const){
+      const prior=existing[key]??[],next=graph[key]??[];
+      if(JSON.stringify(next.slice(0,prior.length))!==JSON.stringify(prior))throw Error("Draft graph altered confirmed annotations");
+    }
+    if(graph.points.slice(existing.points.length).some(p=>p.chapter!==candidate.chapter.number))throw Error("Draft graph contains events outside current chapter");
+    const issues=auditStoryGraph(graph,n=>n===candidate.chapter.number?candidate.chapter.body:this.chapter(n)?.body,candidate.chapter.number);
+    if(issues.some(i=>i.severity==="error"))throw Error(issues.filter(i=>i.severity==="error").map(i=>i.message).join("; "));
+    return issues;
   }
   storyGraph():StoryGraph{const raw=this.getSetting("story-graph");return raw?parseStoryGraph(JSON.parse(raw)):emptyGraph;}
   setStoryGraph(raw:unknown,expectedRevision:number,approved:boolean){
@@ -466,11 +479,13 @@ export class NovelStore {
         if(e.status!=="draft"||e.chapter!==chapter.number||e.source.chapterId!==String(chapter.number)||!e.source.quote||!chapter.body.includes(e.source.quote))throw new Error("Unverified event evidence");
         return {...e,status:"canonical" as const};
       });
+      this.validateCandidateGraph(c);
       const history=this.events();projectNarrative([...history,...accepted]);
       const violations=checkConstraints(history,accepted,this.constraints());if(violations.length)throw Error(violations.map(v=>v.message).join("; "));
       this.db.prepare("INSERT INTO chapters VALUES(?,?,?,?)").run(chapter.number,chapter.title,chapter.body,createHash("sha256").update(chapter.body).digest("hex"));
       for(const e of accepted){this.db.prepare("INSERT INTO events VALUES(?,?,?)").run(e.id,e.chapter,JSON.stringify(e));this.projectEvent(e);}
       this.index("chapter:"+chapter.number,chapter.title+"\n"+chapter.body);
+      if(c.graph)this.setSetting("story-graph",JSON.stringify(parseStoryGraph(c.graph)));
       this.db.prepare("DELETE FROM drafts WHERE id=?").run(id);
       if(id==="current")this.clearWorkingCopy();
       if(jobId)this.setJobStatus(jobId,"committed");

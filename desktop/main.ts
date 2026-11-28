@@ -23,7 +23,7 @@ import {applyEdits,parseReview,structuredReviewPrompt} from "../src/review.js";
 import {OllamaEmbedding,fuseContext} from "../src/semantic.js";
 import {parseKnowledgeMeta} from "../src/knowledge.js";
 import {runCopilot,initializeProject} from "../src/copilot.js";
-import {proposeGraph} from "../src/graph-extraction.js";
+import {proposeGraph,prepareDraftGraph} from "../src/graph-extraction.js";
 import {parsePlan,planImpact} from "../src/planner.js";
 import {auditStoryGraph,narrativeAnalytics} from "../src/story-graph.js";
 import {chooseProfile,contextPolicy} from "../src/adaptive.js";
@@ -258,6 +258,13 @@ if(instance)app.whenReady().then(()=>{
  progress("extract");
  const c={...await prepareCandidate(p,{...old.chapter,title,body:revised},old.expectedRevision,context),review,report:parseReview(review,revised)};
  store.saveDraft("current",c);return {candidate:c,review,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints())};
+ });
+ handler("novel:draftGraph",async a=>{
+ const c=store.loadDraft("current");if(!c||c.expectedRevision!==store.revision())throw Error("Stale or missing draft");
+ if(a.remove===true){const {graph,...without}=c;store.saveDraft("current",without);return {candidate:without,findings:auditCandidate(without,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints())};}
+ progress("graph-extract");const next=await prepareDraftGraph(store,new BudgetProvider(provider(validateModel(a.model)),projectConfig().requestBudget??48000),c);
+ const warnings=store.validateCandidateGraph(next).map(i=>({code:i.code,severity:i.severity,message:i.message}));
+ store.saveDraft("current",next);return {candidate:next,review:next.review,included:next.included,findings:[...auditCandidate(next,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints()),...warnings]};
  });
  handler("novel:events",a=>{
  const old=store.loadDraft("current");if(!old||old.expectedRevision!==store.revision())throw new Error("No current draft or stale draft");
