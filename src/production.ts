@@ -12,7 +12,7 @@ export function startTask(store:NovelStore,input:TaskInput,modules=baseline){
  if(prior&&["pending","running","failed","awaiting_approval"].includes(prior.status))throw new Error("Resume or discard the current task first");
  const id=randomUUID(),raw=store.getSetting("project-config");
  const config=raw?parseProjectConfig(JSON.parse(raw)):defaultConfig;
- const records=store.context(input.query+" "+input.goal);
+ const records=store.context(input.query+" "+input.goal,config.recentChapters);
  records.push({id:"runtime-project-config",source:"project-config",text:JSON.stringify(config),required:true,score:1000});
  const frozen:FrozenTask={...input,goal:input.goal+"\n本章正文目标汉字数："+config.minChars+"–"+config.maxChars,revision:store.revision(),number:store.chapters().length+1,records,modules,config};
  store.beginJob(id,frozen);
@@ -27,7 +27,7 @@ export async function runTask(store:NovelStore,id:string,provider:ModelProvider,
  store.setJobStatus(id,"running");
  try{
    const graph=makeChapterPipeline(provider,store.events(),input.modules,{read:name=>{onStage?.(name);return store.job(id)?.stages[name];},write:(name,value)=>store.stage(id,name,value)},input.config);
-   const result=await graph.invoke({records:input.records,budget:32000,scene:input.scene,goal:input.goal,chapter:{number:input.number,title:input.title,body:""},revision:input.revision});
+   const result=await graph.invoke({records:input.records,budget:input.config.contextBudget,scene:input.scene,goal:input.goal,chapter:{number:input.number,title:input.title,body:""},revision:input.revision});
    store.saveDraft("current",result.candidate);
    store.setJobStatus(id,"awaiting_approval");
    return {candidate:result.candidate,review:result.review,included:result.included,findings:result.findings};

@@ -14,8 +14,10 @@ const S=Annotation.Root({
  context:Annotation<string>(), included:Annotation<string[]>(), plan:Annotation<string>(),
  review:Annotation<string>(), candidate:Annotation<Candidate>(), findings:Annotation<Finding[]>(),
 });
-function ruleText(modules:SkillModule[],stage:"plan"|"write"|"audit",scene:Scene,chapter:number){
- const selected=routeSkills(modulesForChapter(modules,chapter),stage,scene,24000);
+function ruleText(modules:SkillModule[],stage:"plan"|"write"|"audit",scene:Scene,chapter:number,budget:number){
+ const selected=routeSkills(modulesForChapter(modules,chapter),stage,scene,budget);
+ const essential=modules.filter(m=>(m.id==="00"||m.id==="A")&&m.stages.includes(stage)&&m.scenes.includes(scene));
+ for(const m of essential)if(!selected.chosen.some(x=>x.id===m.id))throw new Error("Required Skill module exceeds budget: "+m.id);
  return selected.chosen.map(m=>m.text).join("\n");
 }
 function unpackEvents(text:string,chapter:Chapter):NarrativeEvent[]{
@@ -48,9 +50,9 @@ export function makeChapterPipeline(provider:ModelProvider,history:readonly Narr
  }
  return new StateGraph(S)
  .addNode("compileContext",s=>once("context",()=>{const c=compileContext(s.records,s.budget);return {context:c.text,included:c.included};}))
- .addNode("planChapter",s=>once("plan",async()=>({plan:await provider.generate({instructions:"根据正式资料和本章目标拟定简明细纲，不擅改主线。项目目标优先于 Skill 默认值。"+ruleText(modules,"plan",s.scene,s.chapter.number),context:JSON.stringify({references:s.context,goal:s.goal})})})))
- .addNode("writeChapter",s=>once("write",async()=>({chapter:{...s.chapter,body:await provider.generate({instructions:"直接写中文小说正文，保留自然表达与想象力，遵守已确认事实，避免过度结构化。只输出正文。"+ruleText(modules,"write",s.scene,s.chapter.number),context:JSON.stringify({references:s.context,goal:s.goal,plan:s.plan})})}})))
- .addNode("reviewChapter",s=>once("review",async()=>({review:await provider.generate({instructions:"审稿，指出具体问题及原文证据，不重写正文。关注必要因果、人物知识边界和动作清晰度。"+ruleText(modules,"audit",s.scene,s.chapter.number),context:JSON.stringify({references:s.context,goal:s.goal,body:s.chapter.body})})})))
+ .addNode("planChapter",s=>once("plan",async()=>({plan:await provider.generate({instructions:"根据正式资料和本章目标拟定简明细纲，不擅改主线。项目目标优先于 Skill 默认值。"+ruleText(modules,"plan",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal})})})))
+ .addNode("writeChapter",s=>once("write",async()=>({chapter:{...s.chapter,body:await provider.generate({instructions:"直接写中文小说正文，保留自然表达与想象力，遵守已确认事实，避免过度结构化。只输出正文。"+ruleText(modules,"write",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal,plan:s.plan})})}})))
+ .addNode("reviewChapter",s=>once("review",async()=>({review:await provider.generate({instructions:"审稿，指出具体问题及原文证据，不重写正文。关注必要因果、人物知识边界和动作清晰度。"+ruleText(modules,"audit",s.scene,s.chapter.number,config.skillBudget),context:JSON.stringify({references:s.context,goal:s.goal,body:s.chapter.body})})})))
  .addNode("extractEvents",s=>once("extract",async()=>{const candidate=await prepareCandidate(provider,s.chapter,s.revision,s.context);return {candidate,findings:auditCandidate(candidate,history,config.minChars,config.maxChars)};}))
  .addEdge(START,"compileContext").addEdge("compileContext","planChapter").addEdge("planChapter","writeChapter").addEdge("writeChapter","reviewChapter").addEdge("reviewChapter","extractEvents").addEdge("extractEvents",END).compile();
 }

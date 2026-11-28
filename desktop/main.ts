@@ -9,8 +9,8 @@ import {NovelStore,type Candidate} from "../src/store.js";
 import {ResponsesProvider,type ModelProvider} from "../src/provider.js";
 import {prepareCandidate} from "../src/chapter-pipeline.js";
 import {startTask,runTask,type TaskInput} from "../src/production.js";
-import {importNovelSkill} from "../src/skill-import.js";
-import {baseline,type SkillModule} from "../src/skills.js";
+import {importNovelSkill,importDeepReference} from "../src/skill-import.js";
+import {baseline,sceneTypes,type SkillModule} from "../src/skills.js";
 import {signIn,refresh,listModels,makeHostId,revoke,type Session} from "../src/siwc.js";
 import {activate,clearActive,type AccountVault} from "../src/accounts.js";
 import {compileContext} from "../src/context.js";
@@ -32,7 +32,7 @@ function persistVault(v:AccountVault){
 }
 function persist(s:Session){persistVault(activate(vault,s));}
 async function access(){if(!session)throw new Error("Connect ChatGPT first");if(session.expiresAt<Date.now()+60000)persist(await refresh(session));return session.accessToken;}
-const sceneTypes:Scene[]=["daily","combat","mystery","relationship","transition"];
+
 function requireString(x:unknown,max=1000000){if(typeof x!=="string"||x.length>max)throw new Error("Invalid input");return x;}
 function handler(name:string,fn:(arg:any)=>unknown){
  ipcMain.handle(name,async(e,arg)=>{if(e.sender!==win.webContents||e.senderFrame!==win.webContents.mainFrame)throw new Error("Unauthorized IPC");
@@ -99,12 +99,20 @@ if(instance)app.whenReady().then(()=>{
   const selected=await dialog.showOpenDialog(win,{properties:["openDirectory"]});
   if(selected.canceled||!selected.filePaths[0])return false;
   const imported=importNovelSkill(selected.filePaths[0],a?.strict===true);
-  store.setSetting("skill-modules",JSON.stringify(imported));modules=imported;return true;
+  store.setSetting("skill-root",selected.filePaths[0]);store.setSetting("skill-modules",JSON.stringify(imported));modules=imported;return true;
  });
+ handler("novel:deepReference",async()=>{
+ const skillRoot=store.getSetting("skill-root");if(!skillRoot)throw new Error("Import novel-writing Skill first");
+ const r=await dialog.showOpenDialog(win,{defaultPath:join(skillRoot,"references","library"),properties:["openFile"],filters:[{name:"Markdown",extensions:["md"]}]});
+ if(r.canceled||!r.filePaths[0])return false;
+ modules=[...modules.filter(m=>!m.id.startsWith("deep:")),importDeepReference(skillRoot,r.filePaths[0])];
+ store.setSetting("skill-modules",JSON.stringify(modules));return true;
+ });
+ handler("novel:clearDeep",()=>{modules=modules.filter(m=>!m.id.startsWith("deep:"));store.setSetting("skill-modules",JSON.stringify(modules));return true;});
  handler("novel:deleteDocument",a=>{store.deleteDocument(requireString(a,200));return true;});
  handler("novel:generate",async a=>{
   const model=validateModel(a.model),goal=requireString(a.goal,10000),query=requireString(a.query,2000);
-  if(!goal.trim()||!sceneTypes.includes(a.scene))throw new Error("Invalid chapter task");
+  if(!goal.trim()||!sceneTypes.includes(a.scene as Scene))throw new Error("Invalid chapter task");
   if(store.loadDraft("current"))throw new Error("Confirm or discard the existing draft before starting a new task");
   const p=provider(model);const id=startTask(store,{model,goal,query,scene:a.scene,title:requireString(a.title,500),accountId:accountId()},modules);
   return runTask(store,id,p,progress);
@@ -118,13 +126,13 @@ if(instance)app.whenReady().then(()=>{
  handler("novel:prepare",async a=>{
   const old=store.loadDraft("current");if(!old)throw new Error("No draft");if(old.expectedRevision!==store.revision())throw new Error("Draft is stale");
   const chapter={...old.chapter,body:requireString(a.body),title:requireString(a.title,500)};
-  const c=await prepareCandidate(provider(validateModel(a.model)),chapter,old.expectedRevision,compileContext(store.context(requireString(a.query,2000)),32000).text);
+  const c=await prepareCandidate(provider(validateModel(a.model)),chapter,old.expectedRevision,compileContext(store.context(requireString(a.query,2000),projectConfig().recentChapters),projectConfig().contextBudget).text);
   store.saveDraft("current",c);return {candidate:c,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars)};
  });
  handler("novel:revise",async a=>{
  const old=store.loadDraft("current");if(!old||old.expectedRevision!==store.revision())throw new Error("No current draft or draft is stale");
  const p=provider(validateModel(a.model)),body=requireString(a.body),title=requireString(a.title,500);
- const context=compileContext(store.context(requireString(a.query,2000)),32000).text;
+ const context=compileContext(store.context(requireString(a.query,2000),projectConfig().recentChapters),projectConfig().contextBudget).text;
  progress("write");
  const revised=await p.generate({instructions:"按作者指定意见局部修改小说正文。保留未涉及的段落与事实，只输出完整正文。",context:JSON.stringify({context,body,feedback:requireString(a.feedback,10000)})});
  progress("review");

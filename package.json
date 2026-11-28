@@ -16,7 +16,8 @@
     "start:demo": "npm run build && electron . --demo",
     "test:e2e": "node --test tests/desktop.e2e.mjs",
     "package:win": "npm run build && electron-builder --win portable --x64 --publish never",
-    "install:electron": "install-electron"
+    "install:electron": "install-electron",
+    "benchmark:pack": "node scripts/benchmark-pack.mjs"
   },
   "dependencies": {
     "@langchain/langgraph": "^0.2.74",

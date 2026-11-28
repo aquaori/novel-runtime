@@ -1,4 +1,5 @@
 # Progress
 
-Verified core CI passed at c5b5d0e, e7f7b07, 4be1376. 35393cb stale assertion fixed in c4c9ce4; that run passed typecheck, 13 tests, graph demo and build, but Electron E2E failed on firstWindow timeout after lazy binary download. Explicitly install Electron and use its binary path for Playwright. Windows packaging and current run pending.
-Multi-account/credential revocation, branch UI, revision and editable events, local demo and packaging code present. Remaining: full route coverage, project import/export and test quality, actual authorized SIWC inference, real writing evaluation, Windows interactive acceptance. Do not claim an installer or desktop E2E success until CI confirms.
+Core verification: c4c9ce4 passed typecheck, 13 tests, graph demo and desktop compilation, but E2E failed during Electron launch. Explicit binary preinstallation/launch fix 6f2d52a pending verification.
+All 00–17 and A execution modules now supported by actual directory import and scene routing, with two GPT profiles and one optional deep-read file. Added configurable character budgets/recent chapter count and manual blind-evaluation prompt pack for three fixed tasks and three intervention profiles. Actual real-model literary quality not yet evaluated. CI pending.
+Remaining gates: actual desktop/E2E and package pass, real SIWC authorization with eligible local account, live writing benchmark and author acceptance. No claim of full phase completion.

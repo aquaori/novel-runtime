@@ -109,7 +109,7 @@ export class NovelStore {
     try{
       if(target.chapters().length||target.documents().length||target.revision()!==0)throw new Error("Fork target not empty");
       for(const doc of this.documents())target.putDocument(doc.id,doc.title,doc.body,doc.required);
-      for(const key of ["skill-modules","project-config"]){const value=this.getSetting(key);if(value!==undefined)target.setSetting(key,value);}
+      for(const key of ["skill-modules","skill-root","project-config"]){const value=this.getSetting(key);if(value!==undefined)target.setSetting(key,value);}
       for(const chapter of chapters.filter(c=>c.number<=through)){
         target.saveDraft("fork",{chapter,events:events.filter(e=>e.chapter===chapter.number).map(e=>({...e,status:"draft"})),expectedRevision:target.revision()});
         target.commit("fork",true);
