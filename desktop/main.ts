@@ -81,7 +81,7 @@ if(instance)app.whenReady().then(()=>{
  win.webContents.setWindowOpenHandler(()=>({action:"deny"}));
  win.webContents.on("will-navigate",event=>event.preventDefault());
  handler("novel:studioStatus",()=>{
- const graph=store.storyGraph();return {revision:store.revision(),plan:store.plan(),planVersions:store.planVersions(),messages:store.copilotMessages(),copilotTrace:JSON.parse(store.getSetting("copilot-trace")??"[]"),proposals:store.pendingProposals(),graph,graphIssues:auditStoryGraph(graph,n=>store.chapter(n)?.body,store.chapterCount()),analytics:narrativeAnalytics(graph,store.chapterList()),summaries:store.summaryStatus(),historyReview:store.pendingHistoryReview(),chapters:store.chapterList(),documents:store.documentList(),entities:store.entities(),constraints:store.constraints(),volumes:store.volumes()};
+ const graph=store.storyGraph();return {revision:store.revision(),plan:store.plan(),planVersions:store.planVersions(),messages:store.copilotMessages(),copilotTrace:JSON.parse(store.getSetting("copilot-trace")??"[]"),writingTask:JSON.parse(store.getSetting("copilot-writing-task")??"null"),proposals:store.pendingProposals(),graph,graphIssues:auditStoryGraph(graph,n=>store.chapter(n)?.body,store.chapterCount()),analytics:narrativeAnalytics(graph,store.chapterList()),summaries:store.summaryStatus(),historyReview:store.pendingHistoryReview(),chapters:store.chapterList(),documents:store.documentList(),entities:store.entities(),constraints:store.constraints(),volumes:store.volumes()};
  });
  handler("novel:planImpact",a=>{if(a.revision!==store.revision())throw Error("Stale outline");return planImpact(store.plan(),parsePlan(a.nodes),store.chapterCount());});
  handler("novel:planSave",a=>store.setPlan(a.nodes,a.revision,a.approved===true));

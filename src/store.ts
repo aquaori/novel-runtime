@@ -122,13 +122,18 @@ export class NovelStore {
       const row=this.proposal(id);if(!row||row.status!=="pending")throw Error("Unknown pending proposal");
       const proposal=row.payload as Proposal;if(proposal.id!==id||proposal.revision!==this.revision())throw Error("Stale proposal");
       const change=parseChange(proposal.change);
-      if(change.kind==="outline"){
+      for(const item of change.kind==="batch"?change.changes:[change]){
+      if(item.kind==="outline"){
         this.db.prepare("INSERT INTO plan_versions(payload,created) VALUES(?,?)").run(JSON.stringify(this.plan()),Date.now());
-        this.setSetting("outline-v1",JSON.stringify(change.nodes));
-      }else if(change.kind==="entities")this.setSetting("entities",JSON.stringify(change.entities));
-      else for(const d of change.documents){
+        this.setSetting("outline-v1",JSON.stringify(item.nodes));
+      }else if(item.kind==="entities")this.setSetting("entities",JSON.stringify(item.entities));
+      else if(item.kind==="constraints")this.setSetting("constraints",JSON.stringify(item.constraints));
+      else if(item.kind==="storyGraph"){const issues=auditStoryGraph(item.graph,n=>this.chapter(n)?.body,this.chapterCount());if(issues.some(i=>i.severity==="error"))throw Error("Invalid proposed story graph: "+issues.filter(i=>i.severity==="error").map(i=>i.message).join("; "));this.setSetting("story-graph",JSON.stringify(item.graph));}
+      else if(item.kind==="writingTask")this.setSetting("copilot-writing-task",JSON.stringify(item));
+      else for(const d of item.documents){
         this.db.prepare("INSERT INTO documents(id,title,body,required,status,category,effective_chapter) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,body=excluded.body,required=excluded.required,status=excluded.status,category=excluded.category,effective_chapter=excluded.effective_chapter").run(d.id,d.title,d.body,Number(d.required),d.status,d.category,d.effectiveChapter);
         this.index(d.id,d.title+"\n"+d.body);
+      }
       }
       this.setProposalStatus(id,"accepted");this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");
     }catch(e){this.db.exec("ROLLBACK");throw e;}
@@ -150,6 +155,7 @@ export class NovelStore {
   }
   usage(job?:string){return this.db.prepare("SELECT stage,model,SUM(input) AS input,SUM(output) AS output,SUM(total) AS total,COUNT(*) AS calls FROM model_usage WHERE (? IS NULL OR job=?) GROUP BY stage,model").all(job??null,job??null);}
   importChapters(items:{title:string;body:string}[],approved:boolean){
+   if(this.pendingHistoryReview().length)throw Error("Review affected historical chapters before importing");
    if(!approved||!Array.isArray(items)||!items.length||items.length>1000)throw Error("Confirm chapter import");
    const active=this.getSetting("current-job"),job=active?this.job(active):undefined;
    if(this.loadDraft("current")||this.workingCopy()?.body||job&&["pending","running","failed","awaiting_approval"].includes(job.status))throw Error("Finish or discard current draft before import");
