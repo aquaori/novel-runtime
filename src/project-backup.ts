@@ -22,7 +22,7 @@ export function parseBackup(raw:unknown):ProjectBackup{
   const quote=str(source.quote,10000);if(!chapters[chapter-1].body.includes(quote))throw Error("Unverified backup evidence");
   const kind=e.kind??"state";if(!eventKinds.includes(kind as NarrativeEvent["kind"] & string))throw Error("Invalid event kind");
   if(typeof e.value!=="string"||e.value.length>10000||e.previousValue!==undefined&&typeof e.previousValue!=="string")throw Error("Invalid event value");
-  return {id:str(e.id,100),chapter,entityId:str(e.entityId,200),field:str(e.field,200),value:e.value,kind:kind as NarrativeEvent["kind"],previousValue:e.previousValue as string|undefined,source:{chapterId:String(chapter),quote},status:"canonical" as const};
+  return {id:str(e.id,100),chapter,entityId:str(e.entityId,200),field:str(e.field,200),value:e.value,kind:e.kind as NarrativeEvent["kind"],previousValue:e.previousValue as string|undefined,source:{chapterId:String(chapter),quote},status:"canonical" as const};
  });
  projectNarrative(events);
  return {format:"novel-runtime/project-v1",config,chapters,events,documents};

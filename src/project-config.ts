@@ -6,5 +6,5 @@ export function parseProjectConfig(raw:unknown):ProjectConfig{
  if(typeof c.title!=="string"||!c.title.trim()||c.title.length>200)throw new Error("Invalid project title");
  for(const k of ["targetChapters","volumes","minChars","maxChars","mainlinePercent","contextBudget","recentChapters","skillBudget"] as const)if(!Number.isSafeInteger(c[k])||c[k]<1)throw new Error("Invalid "+k);
  if(c.targetChapters>100000||c.volumes>c.targetChapters||c.minChars>c.maxChars||c.maxChars>20000||c.mainlinePercent>100||c.contextBudget>128000||c.contextBudget<2000||c.recentChapters>10||c.skillBudget>64000||c.skillBudget<2000)throw new Error("Invalid project bounds");
- return {...c};
+ return {title:c.title,targetChapters:c.targetChapters,volumes:c.volumes,minChars:c.minChars,maxChars:c.maxChars,mainlinePercent:c.mainlinePercent,contextBudget:c.contextBudget,recentChapters:c.recentChapters,skillBudget:c.skillBudget};
 }

@@ -1,9 +1,13 @@
 # Roadmap
 
-- P0: verify official SIWC access, supported model discovery and streaming on a real authorized account; implement OAuth PKCE using supported registration.
-- P1: core TypeScript contracts, LangGraph workflow, tests and CI; desktop shell and durable checkpoint adapter.
-- P2: knowledge import, SQLite retrieval, context budget and source citations.
-- P3: event extraction, versioned canon transactions, character beliefs, foreshadowing and branch replay.
-- P4: Skill routing, evidence-based audits, targeted revisions.
-- P5: Electron/React editor, task inspector, packaging and E2E.
-- P6: writing benchmark and long-range continuity evaluation.
+| Phase | Implementation | Acceptance |
+|---|---|---|
+| P0 | Official SIWC OAuth PKCE, dynamic registration, account vault, model discovery, streaming, refresh/revoke | Protocol/mock tests; real authorized login and eligible model inference still required |
+| P1 | TypeScript core, LangGraph, Electron shell, SQLite stage journal, CI | Unit/integration and local demo E2E |
+| P2 | Markdown/TXT knowledge ingestion, Chinese literal+FTS retrieval, context budgets, source IDs, portable canon backup | Deterministic retrieval and backup tests; semantic search not included |
+| P3 | Evidence-backed event extraction, atomic canon commits, beliefs/foreshadowing/resource projections, revision guard, chapter-prefix branching | Replay, transaction and regression tests; real-model extraction quality still requires evaluation |
+| P4 | Imported execution-layer Skill routing, adaptive/strict modes, optional deep reference, review and targeted revision | Fixture tests; actual Skill compatibility and literary outcomes require local real-model testing |
+| P5 | Three-panel author workbench, streaming/cancellation, task recovery, manual manuscript intake, Windows portable packaging | Linux desktop E2E; Windows artifact and local sign-in acceptance tracked separately |
+| P6 | Long-range synthetic fixture and anonymous writing benchmark prompt pack | Synthetic regression; actual blind literary evaluations on the application remain outstanding |
+
+Native LangGraph checkpoints are not used for production persistence: the project maintains explicit durable stage results in SQLite, so a resumed task reuses completed stages. No background daemon or unattended generation.
