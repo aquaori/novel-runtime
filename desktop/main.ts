@@ -16,6 +16,7 @@ import {signIn,refresh,listModels,makeHostId,revoke,type Session} from "../src/s
 import {activate,clearActive,type AccountVault} from "../src/accounts.js";
 import {compileContext} from "../src/context.js";
 import type {Scene} from "../src/skills.js";
+import {exportProject,restoreProject} from "../src/project-backup.js";
 import {auditCandidate} from "../src/audit.js";
 const dir=dirname(fileURLToPath(import.meta.url));
 let store:NovelStore,win:BrowserWindow,session:Session|undefined,hostId:string, busy=false;
@@ -161,6 +162,26 @@ if(instance)app.whenReady().then(()=>{
   const c=store.loadDraft("current");if(!c||a.approved!==true||requireString(a.body)!==c.chapter.body||requireString(a.title,500)!==c.chapter.title)throw new Error("Confirm the exact audited draft");
   if(auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars).some(f=>f.severity==="error"))throw new Error("Draft has blocking findings");
   store.commit("current",true,store.getSetting("current-job"));return store.chapters();
+ });
+ handler("novel:manual",a=>{
+  const jobId=store.getSetting("current-job"),job=jobId?store.job(jobId):undefined,old=store.loadDraft("current");
+  if(job&&["pending","running","failed","awaiting_approval"].includes(job.status)&&(job.input as TaskInput).model!=="manual")throw Error("Discard or finish the current model task first");
+  const title=requireString(a.title,500),body=requireString(a.body);
+  if(!title.trim()||!body.trim())throw Error("Enter a title and manuscript");
+  const same=old?.chapter.body===body&&old.chapter.title===title&&old.expectedRevision===store.revision();
+  const c:Candidate={chapter:{number:store.chapters().length+1,title,body},events:same?old.events:[],expectedRevision:store.revision(),review:"手动稿件：未执行模型审稿或自动事件提取。请自行补充状态变更。"};
+  const id=job&&(job.input as TaskInput).model==="manual"&&job.status==="awaiting_approval"?job.id:randomUUID();
+  if(!store.job(id))store.beginJob(id,{model:"manual"});store.setSetting("current-job",id);store.saveDraft("current",c);store.setJobStatus(id,"awaiting_approval");
+  return {candidate:c,review:c.review,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars)};
+ });
+ handler("novel:backup",async()=>{const r=await dialog.showSaveDialog(win,{defaultPath:"novel-project.json",filters:[{name:"Novel Runtime project",extensions:["json"]}]});if(r.canceled||!r.filePath)return false;writeFileSync(r.filePath,JSON.stringify(exportProject(store),null,2),"utf8");return true;});
+ handler("novel:restore",async a=>{
+  const name=requireString(a.name,40),path=branchPath(name);if(existsSync(path))throw Error("Branch already exists");
+  const r=await dialog.showOpenDialog(win,{properties:["openFile"],filters:[{name:"Novel Runtime project",extensions:["json"]}]});if(r.canceled||!r.filePaths[0])return false;
+  const file=r.filePaths[0];if(statSync(file).size>100000000)throw Error("Backup exceeds 100 MB");
+  let target:NovelStore|undefined;
+  try{target=new NovelStore(path);restoreProject(target,JSON.parse(readFileSync(file,"utf8")));target.close();target=undefined;}catch(e){target?.close();rmSync(path,{force:true});throw e;}
+  openBranch(name);return true;
  });
  handler("novel:export",async()=>{const r=await dialog.showSaveDialog(win,{defaultPath:"novel.md",filters:[{name:"Markdown",extensions:["md"]}]});if(r.canceled||!r.filePath)return false;writeFileSync(r.filePath,store.chapters().map(c=>"# "+c.title+"\n\n"+c.body).join("\n\n"),"utf8");return true;});
  win.loadFile(join(dir,"index.html"));

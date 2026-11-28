@@ -1,0 +1,38 @@
+import {NovelStore,type Chapter} from "./store.js";
+import {parseProjectConfig,defaultConfig,type ProjectConfig} from "./project-config.js";
+import {eventKinds,projectNarrative,type NarrativeEvent} from "./narrative.js";
+type Document={id:string;title:string;body:string;required:boolean};
+export interface ProjectBackup {format:"novel-runtime/project-v1";config:ProjectConfig;chapters:Chapter[];events:NarrativeEvent[];documents:Document[];}
+export function exportProject(store:NovelStore):ProjectBackup{
+ const raw=store.getSetting("project-config");
+ return {format:"novel-runtime/project-v1",config:raw?parseProjectConfig(JSON.parse(raw)):defaultConfig,chapters:store.chapters(),events:store.events(),documents:store.documents()};
+}
+function record(x:unknown):Record<string,unknown>{if(!x||typeof x!=="object"||Array.isArray(x))throw Error("Invalid backup record");return x as Record<string,unknown>;}
+function str(x:unknown,max:number){if(typeof x!=="string"||!x.trim()||x.length>max)throw Error("Invalid backup string");return x;}
+function list(x:unknown,max:number){if(!Array.isArray(x)||x.length>max)throw Error("Invalid backup list");return x;}
+export function parseBackup(raw:unknown):ProjectBackup{
+ const r=record(raw);if(r.format!=="novel-runtime/project-v1")throw Error("Unsupported backup version");
+ const config=parseProjectConfig(r.config);
+ const chapters=list(r.chapters,100000).map((x,i)=>{const c=record(x);if(c.number!==i+1)throw Error("Non-contiguous chapter numbers");return {number:i+1,title:str(c.title,500),body:str(c.body,1000000)};});
+ const seen=new Set<string>();
+ const documents=list(r.documents,100000).map(x=>{const d=record(x),id=str(d.id,200);if(seen.has(id)||id.startsWith("chapter:")||id.startsWith("state:")||id==="runtime-project-config"||typeof d.required!=="boolean")throw Error("Invalid document ID");seen.add(id);return {id,title:str(d.title,500),body:str(d.body,1000000),required:d.required};});
+ const events=list(r.events,1000000).map(x=>{
+  const e=record(x),source=record(e.source),chapter=Number(e.chapter);
+  if(e.status!=="canonical"||!Number.isSafeInteger(chapter)||chapter<1||chapter>chapters.length||e.chapter!==chapter||source.chapterId!==String(chapter))throw Error("Invalid backup event");
+  const quote=str(source.quote,10000);if(!chapters[chapter-1].body.includes(quote))throw Error("Unverified backup evidence");
+  const kind=e.kind??"state";if(!eventKinds.includes(kind as NarrativeEvent["kind"] & string))throw Error("Invalid event kind");
+  if(typeof e.value!=="string"||e.value.length>10000||e.previousValue!==undefined&&typeof e.previousValue!=="string")throw Error("Invalid event value");
+  return {id:str(e.id,100),chapter,entityId:str(e.entityId,200),field:str(e.field,200),value:e.value,kind:kind as NarrativeEvent["kind"],previousValue:e.previousValue as string|undefined,source:{chapterId:String(chapter),quote},status:"canonical" as const};
+ });
+ projectNarrative(events);
+ return {format:"novel-runtime/project-v1",config,chapters,events,documents};
+}
+// Caller must use a fresh branch file and remove it if restoration fails.
+export function restoreProject(store:NovelStore,raw:unknown){
+ const p=parseBackup(raw);
+ if(store.revision()!==0||store.chapters().length||store.documents().length||store.loadDraft("current"))throw Error("Restore requires an empty store");
+ store.setSetting("project-config",JSON.stringify(p.config));
+ for(const d of p.documents)store.putDocument(d.id,d.title,d.body,d.required);
+ const groups=new Map<number,NarrativeEvent[]>();for(const e of p.events){const group=groups.get(e.chapter)??[];group.push({...e,status:"draft"});groups.set(e.chapter,group);}
+ for(const chapter of p.chapters){store.saveDraft("restore",{chapter,events:groups.get(chapter.number)??[],expectedRevision:store.revision()});store.commit("restore",true);}
+}

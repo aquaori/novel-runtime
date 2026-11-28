@@ -56,7 +56,7 @@ export class NovelStore {
   events(): NarrativeEvent[]{return this.db.prepare("SELECT payload FROM events ORDER BY chapter,rowid").all().map(r=>JSON.parse(String(r.payload)));}
   state(chapter=Infinity){return projectNarrative(this.events(),chapter);}
   putDocument(id:string,title:string,body:string,required=false){
-    if(!id || id.startsWith("chapter:") || !title || !body.trim()) throw new Error("Invalid document");
+    if(!id || (id.startsWith("chapter:") || id.startsWith("state:") || id==="runtime-project-config") || !title || !body.trim()) throw new Error("Invalid document");
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db.prepare("INSERT INTO documents VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,body=excluded.body,required=excluded.required").run(id,title,body,Number(required));
