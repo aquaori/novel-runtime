@@ -1,0 +1,18 @@
+import type {Candidate} from "./store.js";
+import type {NarrativeEvent} from "./narrative.js";
+export interface Finding {code:string; severity:"error"|"warning"; message:string;}
+export function auditCandidate(candidate:Candidate,history:readonly NarrativeEvent[],min=1500,max=2500):Finding[]{
+ const out:Finding[]=[];
+ const {chapter,events}=candidate;
+ const n=(chapter.body.match(/\p{Script=Han}/gu)??[]).length;
+ if(n<min||n>max)out.push({code:"length",severity:"warning",message:"汉字数 "+n+"，目标 "+min+"–"+max});
+ const ids=new Set(history.map(e=>e.id));
+ for(const e of events){
+   if(ids.has(e.id)){out.push({code:"duplicate-event",severity:"error",message:e.id});}
+   ids.add(e.id);
+   if(e.status!=="draft"||e.chapter!==chapter.number||e.source.chapterId!==String(chapter.number)||!e.source.quote||!chapter.body.includes(e.source.quote)){
+     out.push({code:"invalid-evidence",severity:"error",message:e.id});
+   }
+ }
+ return out;
+}

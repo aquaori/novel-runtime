@@ -13,12 +13,12 @@ const State = Annotation.Root({
 export function makeWorkflow(provider: ModelProvider, checkpointer = new MemorySaver()) {
   return new StateGraph(State)
     .addNode("compile", (s) => ({context:compileContext(s.records,s.budget).text}))
-    .addNode("draft", async (s) => ({draft:await provider.generate({instructions:s.instructions,context:s.context})}))
+    .addNode("generateDraft", async (s) => ({draft:await provider.generate({instructions:s.instructions,context:s.context})}))
     .addNode("review", (s) => ({warnings:s.draft.trim() ? [] : ["Empty draft"]}))
     .addNode("approval", (s) => {
       const decision: unknown = interrupt({draft:s.draft,warnings:s.warnings});
       return {approved:decision===true && s.warnings.length===0};
     })
-    .addEdge(START,"compile").addEdge("compile","draft").addEdge("draft","review").addEdge("review","approval").addEdge("approval",END)
+    .addEdge(START,"compile").addEdge("compile","generateDraft").addEdge("generateDraft","review").addEdge("review","approval").addEdge("approval",END)
     .compile({checkpointer});
 }
