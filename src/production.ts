@@ -7,6 +7,7 @@ import {baseline,type Scene,type SkillModule} from "./skills.js";
 import {fuseContext} from "./semantic.js";
 import {BudgetProvider} from "./provider.js";
 import {currentPlan} from "./planner.js";
+import {storyContext} from "./story-graph.js";
 import {defaultConfig,parseProjectConfig,type ProjectConfig} from "./project-config.js";
 export interface TaskInput {model:string;goal:string;query:string;scene:Scene;extraScenes?:Scene[];title:string;accountId?:string;}
 interface FrozenTask extends TaskInput {revision:number;number:number;records:ContextRecord[];modules:SkillModule[];config:ProjectConfig;}
@@ -17,6 +18,7 @@ export function startTask(store:NovelStore,input:TaskInput,modules=baseline,sema
  const id=randomUUID(),raw=store.getSetting("project-config");
  const config=raw?parseProjectConfig(JSON.parse(raw)):defaultConfig;
  const records=fuseContext(store.context(input.query+" "+input.goal,config.recentChapters,true),semantic);
+ const graph=storyContext(store.storyGraph(),input.query+" "+input.goal,store.chapterCount());if(graph.points.length||graph.foreshadows.length)records.push({id:"runtime-story-graph",source:"approved-story-graph",text:JSON.stringify(graph),required:false,score:75,layer:"state"});
  const outline=currentPlan(store.plan(),store.chapterCount()+1);if(outline.length)records.push({id:"runtime-outline",source:"structured-outline",text:"未来规划，非已发生事实："+JSON.stringify(outline),required:true,score:1002,layer:"outline"});
  const volumes=store.volumes();if(volumes.length){const volume=volumes.filter(v=>v.startChapter<=store.chapterCount()+1).at(-1);if(volume)records.push({id:"runtime-volume",source:"volume-plan",text:JSON.stringify(volume),required:true,score:1000,layer:"outline"});}
  const rules=store.constraints();if(rules.length)records.push({id:"runtime-constraints",source:"author-constraints",text:JSON.stringify(rules),required:true,score:1001,layer:"rules"});

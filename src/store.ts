@@ -9,6 +9,7 @@ import {cosine,unitVector,type EmbeddingProvider} from "./semantic.js";
 import {parseKnowledgeMeta,knowledgeAvailable,knowledgeLabel,type KnowledgeMeta} from "./knowledge.js";
 import {parsePlan,planImpact,type PlanNode} from "./planner.js";
 import {parseChange,type Proposal} from "./proposals.js";
+import {parseStoryGraph,auditStoryGraph,emptyGraph,type StoryGraph} from "./story-graph.js";
 
 export interface WorkingCopy {number:number;title:string;body:string;revision:number;updatedAt:number;}
 export interface Chapter { number: number; title: string; body: string; }
@@ -62,6 +63,17 @@ export class NovelStore {
   private documentMeta(r:Record<string,unknown>):KnowledgeMeta{return parseKnowledgeMeta({status:r.status,category:r.category,effectiveChapter:Number(r.effective_chapter)});}
   documentList(){return this.db.prepare("SELECT id,title,required,status,category,effective_chapter,length(body) AS chars FROM documents ORDER BY id").all().map(r=>({id:String(r.id),title:String(r.title),required:Boolean(r.required),chars:Number(r.chars),...this.documentMeta(r)}));}
   document(id:string){const r=this.db.prepare("SELECT * FROM documents WHERE id=?").get(id);return r?{id:String(r.id),title:String(r.title),body:String(r.body),required:Boolean(r.required),...this.documentMeta(r)}:undefined;}
+  storyGraph():StoryGraph{const raw=this.getSetting("story-graph");return raw?parseStoryGraph(JSON.parse(raw)):emptyGraph;}
+  setStoryGraph(raw:unknown,expectedRevision:number,approved:boolean){
+    if(!approved)throw Error("Author approval required");
+    const graph=parseStoryGraph(raw);
+    this.db.exec("BEGIN IMMEDIATE");
+    try{if(this.revision()!==expectedRevision)throw Error("Stale story graph");
+     const issues=auditStoryGraph(graph,n=>this.chapter(n)?.body,this.chapterCount());
+     if(issues.some(x=>x.severity==="error"))throw Error(issues.filter(x=>x.severity==="error").map(x=>x.message).join("; "));
+     this.setSetting("story-graph",JSON.stringify(graph));this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");return issues;
+    }catch(e){this.db.exec("ROLLBACK");throw e;}
+  }
   plan():PlanNode[]{const raw=this.getSetting("outline-v1");return raw?parsePlan(JSON.parse(raw)):[];}
   planVersions(){return this.db.prepare("SELECT id,payload,created FROM plan_versions ORDER BY id DESC LIMIT 50").all().map(r=>({id:Number(r.id),nodes:JSON.parse(String(r.payload)) as PlanNode[],created:Number(r.created)}));}
   setPlan(raw:unknown,expectedRevision:number,approved:boolean){
@@ -168,6 +180,8 @@ export class NovelStore {
   historicalImpact(candidate:Candidate){
     const old=this.chapter(candidate.chapter.number),n=candidate.chapter.number;
     if(!old||candidate.expectedRevision!==this.revision()||!candidate.chapter.title.trim()||!candidate.chapter.body.trim()||candidate.chapter.body.length>1000000||candidate.chapter.title.length>500)throw Error("Invalid or stale historical revision");
+    const graphIssues=auditStoryGraph(this.storyGraph(),chapter=>chapter===n?candidate.chapter.body:this.chapter(chapter)?.body,this.chapterCount());
+    if(graphIssues.some(x=>x.severity==="error"))throw Error("Update affected graph annotations first: "+graphIssues.filter(x=>x.severity==="error").map(x=>x.message).join("; "));
     const previous=this.events(),before=previous.filter(e=>e.chapter<n),after=previous.filter(e=>e.chapter>n);
     const proposed=candidate.events.map(e=>{
       if(e.status!=="draft"||e.chapter!==n||e.source.chapterId!==String(n)||!e.source.quote||!candidate.chapter.body.includes(e.source.quote))throw Error("Unverified historical evidence");
@@ -385,6 +399,8 @@ export class NovelStore {
         target.commit("fork",true);
       }
       const constraints=this.getSetting("constraints");if(constraints!==undefined)target.setSetting("constraints",constraints);
+      const graph=this.storyGraph(),points=graph.points.filter(p=>p.chapter<=through),ids=new Set(points.map(p=>p.id));
+      target.setSetting("story-graph",JSON.stringify({...graph,points:points.map(p=>({...p,causes:p.causes.filter(id=>ids.has(id))})),revelations:graph.revelations.filter(r=>ids.has(r.point)&&ids.has(r.sourcePoint)),foreshadows:graph.foreshadows.filter(f=>ids.has(f.setup)).map(f=>({...f,payoff:f.payoff&&ids.has(f.payoff)?f.payoff:undefined}))}));
       target.setSetting("history-review",JSON.stringify(this.pendingHistoryReview().filter(n=>n<=through)));
       target.setSetting("forked-at",String(through));
     }finally{target.close();}
