@@ -1,4 +1,4 @@
-export interface GenerateRequest { instructions: string; context: string; }
+export interface GenerateRequest { instructions: string; context: string; signal?:AbortSignal; onDelta?:(text:string)=>void; }
 export interface ModelProvider { generate(request: GenerateRequest): Promise<string>; }
 export class MockProvider implements ModelProvider {
   constructor(private readonly output: string) {}
@@ -6,10 +6,12 @@ export class MockProvider implements ModelProvider {
 }
 // Transport only. Token acquisition is deliberately separate and not implemented.
 export class ResponsesProvider implements ModelProvider {
-  constructor(private readonly token: () => Promise<string>, private readonly model: string, private readonly transport: typeof fetch = fetch) {}
+  constructor(private readonly token: () => Promise<string>, private readonly model: string, private readonly transport: typeof fetch = fetch,private readonly signal?:AbortSignal,private readonly onDelta?:(text:string)=>void) {}
   async generate(request: GenerateRequest): Promise<string> {
     const response = await this.transport("https://api.openai.com/v1/responses", {
       method:"POST",
+      redirect:"error",
+      signal:AbortSignal.any([AbortSignal.timeout(600000),...([this.signal,request.signal].filter(Boolean) as AbortSignal[])]),
       headers:{Authorization:"Bearer "+await this.token(),"Content-Type":"application/json"},
       body:JSON.stringify({model:this.model,instructions:request.instructions,input:request.context,store:false,stream:true})
     });
@@ -21,9 +23,9 @@ export class ResponsesProvider implements ModelProvider {
       const data=frame.split(/\r?\n/).filter(line=>line.startsWith("data:")).map(line=>line.slice(5).trimStart()).join("\n");
       if (!data || data==="[DONE]") return;
       const event=JSON.parse(data);
-      if (event.type==="response.output_text.delta" && typeof event.delta==="string") output+=event.delta;
+      if (event.type==="response.output_text.delta" && typeof event.delta==="string"){output+=event.delta;(request.onDelta??this.onDelta)?.(event.delta);}
       if (event.type==="response.completed") completed=true;
-      if (["error","response.failed","response.incomplete"].includes(event.type)) throw new Error("Inference did not complete");
+      if (["error","response.failed","response.incomplete"].includes(event.type)) {const code=event.response?.error?.code??event.code;throw new Error("Inference did not complete"+(typeof code==="string"&&/^[a-zA-Z0-9_]{1,100}$/.test(code)?": "+code:""));}
     };
     try {
       while (true) {

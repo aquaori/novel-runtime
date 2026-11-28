@@ -18,7 +18,22 @@ jobs:
       - run: npm test
       - run: npm run demo
       - run: npm run build
+      - run: xvfb-run -a npm run test:e2e
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-build
           path: dist/
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-audit --no-fund
+      - run: npm run package:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: novel-runtime-windows-x64
+          path: release/*.exe
+          if-no-files-found: error

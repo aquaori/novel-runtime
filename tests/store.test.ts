@@ -16,7 +16,7 @@ test("durable approval, retrieval, and state replay",()=>{
  assert.equal(db.chapters().length,0);db.close();
  db=new NovelStore(path);db.commit("a",true);
  assert.equal(db.state().get("cenci")?.get("location"),"home");
- assert.equal(db.context("岑迟").length,2);db.close();
+ assert.ok(db.context("岑迟").some(r=>r.id==="chapter:1"));assert.ok(db.context("岑迟").some(r=>r.id==="rule"));db.close();
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
 test("stale and unsupported events cannot commit",()=>{
