@@ -17,9 +17,38 @@ export class NovelStore {
       CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, required INTEGER NOT NULL);
       CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(id UNINDEXED, text, tokenize='trigram');
       CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, input TEXT NOT NULL, status TEXT NOT NULL, stages TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY,value TEXT NOT NULL);
     `);
   }
   close(){this.db.close();}
+  getSetting(key:string):string|undefined{const r=this.db.prepare("SELECT value FROM settings WHERE key=?").get(key);return r?String(r.value):undefined;}
+  setSetting(key:string,value:string){this.db.prepare("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key,value);}
+  beginJob(id:string,input:unknown){
+    this.db.prepare("INSERT INTO jobs VALUES(?,?,?,?)").run(id,JSON.stringify(input),"pending","{}");
+  }
+  job(id:string):{id:string;input:unknown;status:string;stages:Record<string,unknown>}|undefined{
+    const r=this.db.prepare("SELECT * FROM jobs WHERE id=?").get(id);
+    return r?{id:String(r.id),input:JSON.parse(String(r.input)),status:String(r.status),stages:JSON.parse(String(r.stages))}:undefined;
+  }
+  setJobStatus(id:string,status:string){this.db.prepare("UPDATE jobs SET status=? WHERE id=?").run(status,id);}
+  stage(id:string,name:string,result:unknown){
+    const job=this.job(id);if(!job)throw new Error("Unknown task");
+    if(Object.hasOwn(job.stages,name))throw new Error("Stage already persisted");
+    job.stages[name]=result;
+    this.db.prepare("UPDATE jobs SET stages=? WHERE id=?").run(JSON.stringify(job.stages),id);
+  }
+  documents(){return this.db.prepare("SELECT * FROM documents ORDER BY id").all().map(d=>({id:String(d.id),title:String(d.title),body:String(d.body),required:Boolean(d.required)}));}
+  deleteDocument(id:string){
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      const result=this.db.prepare("DELETE FROM documents WHERE id=?").run(id);
+      if(!result.changes)throw new Error("Unknown document");
+      this.db.prepare("DELETE FROM search WHERE id=?").run(id);
+      this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");
+    }catch(e){this.db.exec("ROLLBACK");throw e;}
+  }
+  discardDraft(id:string){this.db.prepare("DELETE FROM drafts WHERE id=?").run(id);}
   revision(){return Number(this.db.prepare("SELECT revision FROM meta WHERE id=1").get()!.revision);}
   chapters(): Chapter[] {return this.db.prepare("SELECT number,title,body FROM chapters ORDER BY number").all().map(r=>({number:Number(r.number),title:String(r.title),body:String(r.body)}));}
   events(): NarrativeEvent[]{return this.db.prepare("SELECT payload FROM events ORDER BY chapter,rowid").all().map(r=>JSON.parse(String(r.payload)));}

@@ -1,5 +1,5 @@
 # Progress
 
-Initial CI: 4/5 tests passed, typecheck passed; fixed LangGraph node/state collision in c5b5d0e. Added transactional SQLite state, Chinese retrieval, draft approval and evidence checks.
-This iteration adds a desktop workbench, official documented loopback OAuth/PKCE plus ID-token verification and model discovery, OS-encrypted credential persistence, a LangGraph plan/write/review/extract pipeline and a 100-chapter retrieval fixture. CI and real sign-in not verified yet.
-Remaining: secure reauthorization/revocation/account management UI, real account/plan eligibility and inference acceptance; persistent graph checkpoints, retry/revision orchestration, full Skill import, richer narrative semantics and branching, UI E2E, installer packaging and real writing evaluations. No credentials in repo. The baseline rules are starter rules, not the original Skill.
+Verified CI: c5b5d0e (run 46177322054) and e7f7b07 (run 46177602938) passed, including the desktop build on the latter.
+Added import of user's unpacked novel-writing Skill, routing of actual execution-layer text, SQLite job journal, stage-level resume, persisted review/context metadata, knowledge editing and draft discard. New CI pending.
+Remaining: verify desktop launch, real authorized SIWC and model quality, full module routing and deep-read UI, bounded revision workflow, explicit character beliefs/foreshadowing/branching, package and E2E, broader evaluation. Persistent stage journal is not native LangGraph checkpoint persistence.
