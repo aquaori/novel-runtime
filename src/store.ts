@@ -220,38 +220,57 @@ export class NovelStore {
   pendingHistoryReview():number[]{const raw=this.getSetting("history-review");return raw?JSON.parse(raw):[];}
   canonVersions(number:number){return this.db.prepare("SELECT id,payload,created FROM canon_versions WHERE chapter=? ORDER BY id DESC LIMIT 30").all(number).map(r=>({id:Number(r.id),candidate:JSON.parse(String(r.payload)) as Candidate,created:Number(r.created)}));}
   historicalImpact(candidate:Candidate){
-    const old=this.chapter(candidate.chapter.number),n=candidate.chapter.number;
-    if(!old||candidate.expectedRevision!==this.revision()||!candidate.chapter.title.trim()||!candidate.chapter.body.trim()||candidate.chapter.body.length>1000000||candidate.chapter.title.length>500)throw Error("Invalid or stale historical revision");
-    const graphIssues=auditStoryGraph(this.storyGraph(),chapter=>chapter===n?candidate.chapter.body:this.chapter(chapter)?.body,this.chapterCount());
-    if(graphIssues.some(x=>x.severity==="error"))throw Error("Update affected graph annotations first: "+graphIssues.filter(x=>x.severity==="error").map(x=>x.message).join("; "));
-    const previous=this.events(),before=previous.filter(e=>e.chapter<n),after=previous.filter(e=>e.chapter>n);
-    const proposed=candidate.events.map(e=>{
-      if(e.status!=="draft"||e.chapter!==n||e.source.chapterId!==String(n)||!e.source.quote||!candidate.chapter.body.includes(e.source.quote))throw Error("Unverified historical evidence");
-      return {...e,status:"canonical" as const};
-    });
-    const keys=new Set([...previous.filter(e=>e.chapter===n),...proposed].map(e=>JSON.stringify([e.entityId,eventKey(e)])));
-    const affected=[...new Set(after.filter(e=>keys.has(JSON.stringify([e.entityId,eventKey(e)]))).map(e=>e.chapter))];
-    const replay=[...before,...proposed,...after];
-    projectNarrative(replay);
-    const violations=checkConstraints(before,[...proposed,...after],this.constraints());
-    if(violations.length)throw Error(violations.map(v=>v.message).join("; "));
-    return {chapter:n,affected,review:Array.from({length:this.chapterCount()-n},(_,i)=>n+i+1),proposed};
+    const result=this.batchImpact([candidate],candidate.expectedRevision);
+    return {chapter:candidate.chapter.number,affected:result.affected,review:result.review,proposed:result.events.filter(e=>e.chapter===candidate.chapter.number)};
   }
-  reviseCanon(candidate:Candidate,approved:boolean){
+  batchImpact(candidates:Candidate[],revision:number,graphInput?:unknown){
+    if(revision!==this.revision()||!Array.isArray(candidates)||!candidates.length||candidates.length>50)throw Error("Invalid or stale historical revision");
+    const changes=new Map<number,Candidate>(),previous=this.events(),keys=new Set<string>(),proposed:NarrativeEvent[]=[];
+    for(const c of candidates){
+      const n=c?.chapter?.number,old=this.chapter(n);
+      if(!old||c.expectedRevision!==revision||changes.has(n)||typeof c.chapter.title!=="string"||!c.chapter.title.trim()||c.chapter.title.length>500||typeof c.chapter.body!=="string"||!c.chapter.body.trim()||c.chapter.body.length>1000000||!Array.isArray(c.events)||c.events.length>100)throw Error("Invalid or stale historical revision");
+      changes.set(n,c);
+      for(const e of c.events){
+        if(e.status!=="draft"||e.chapter!==n||e.source?.chapterId!==String(n)||!e.source.quote||!c.chapter.body.includes(e.source.quote))throw Error("Unverified historical evidence");
+        proposed.push({...e,status:"canonical"});keys.add(JSON.stringify([e.entityId,eventKey(e)]));
+      }
+    }
+    for(const e of previous)if(changes.has(e.chapter))keys.add(JSON.stringify([e.entityId,eventKey(e)]));
+    const first=Math.min(...changes.keys()),events=[...previous.filter(e=>!changes.has(e.chapter)),...proposed].sort((a,b)=>a.chapter-b.chapter);
+    projectNarrative(events);
+    const before=events.filter(e=>e.chapter<first),violations=checkConstraints(before,events.filter(e=>e.chapter>=first),this.constraints());
+    if(violations.length)throw Error(violations.map(v=>v.message).join("; "));
+    const graph=graphInput===undefined?this.storyGraph():parseStoryGraph(graphInput);
+    const issues=auditStoryGraph(graph,n=>changes.get(n)?.chapter.body??this.chapter(n)?.body,this.chapterCount());
+    if(issues.some(x=>x.severity==="error"))throw Error("Update affected graph annotations: "+issues.filter(x=>x.severity==="error").map(x=>x.message).join("; "));
+    const affected=[...new Set(previous.filter(e=>e.chapter>first&&!changes.has(e.chapter)&&keys.has(JSON.stringify([e.entityId,eventKey(e)]))).map(e=>e.chapter))];
+    const review=Array.from({length:this.chapterCount()-first},(_,i)=>first+i+1).filter(n=>!changes.has(n));
+    return {chapters:[...changes.keys()].sort((a,b)=>a-b),affected,review,events,graph,issues};
+  }
+  reviseBatch(candidates:Candidate[],revision:number,approved:boolean,graphInput?:unknown){
     if(approved!==true)throw Error("Author approval required");
     this.db.exec("BEGIN IMMEDIATE");
     try{
-      const impact=this.historicalImpact(candidate),n=candidate.chapter.number,old=this.chapter(n)!;
-      const previous=this.events().filter(e=>e.chapter===n).map(e=>({...e,status:"draft" as const}));
-      this.db.prepare("INSERT INTO canon_versions(chapter,payload,created) VALUES(?,?,?)").run(n,JSON.stringify({chapter:old,events:previous,expectedRevision:this.revision()}),Date.now());
-      this.db.prepare("UPDATE chapters SET title=?,body=?,digest=? WHERE number=?").run(candidate.chapter.title,candidate.chapter.body,createHash("sha256").update(candidate.chapter.body).digest("hex"),n);
-      this.db.prepare("DELETE FROM events WHERE chapter=?").run(n);
-      for(const e of impact.proposed)this.db.prepare("INSERT INTO events VALUES(?,?,?)").run(e.id,e.chapter,JSON.stringify(e));
-      this.index("chapter:"+n,candidate.chapter.title+"\n"+candidate.chapter.body);
+      const impact=this.batchImpact(candidates,revision,graphInput),previous=this.events();
+      for(const c of candidates){
+        const n=c.chapter.number,old=this.chapter(n)!;
+        this.db.prepare("INSERT INTO canon_versions(chapter,payload,created) VALUES(?,?,?)").run(n,JSON.stringify({chapter:old,events:previous.filter(e=>e.chapter===n).map(e=>({...e,status:"draft"})),expectedRevision:revision}),Date.now());
+        this.db.prepare("UPDATE chapters SET title=?,body=?,digest=? WHERE number=?").run(c.chapter.title,c.chapter.body,createHash("sha256").update(c.chapter.body).digest("hex"),n);
+        this.db.prepare("DELETE FROM events WHERE chapter=?").run(n);
+        this.index("chapter:"+n,c.chapter.title+"\n"+c.chapter.body);
+      }
+      const replaced=new Set(impact.chapters);
+      for(const e of impact.events)if(replaced.has(e.chapter))this.db.prepare("INSERT INTO events VALUES(?,?,?)").run(e.id,e.chapter,JSON.stringify(e));
       this.db.exec("DELETE FROM latest_events");for(const e of this.events())this.projectEvent(e);
-      this.setSetting("history-review",JSON.stringify([...new Set([...this.pendingHistoryReview().filter(x=>x!==n),...impact.review])].sort((a,b)=>a-b)));
-      this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");return impact;
+      if(graphInput!==undefined)this.setSetting("story-graph",JSON.stringify(impact.graph));
+      this.setSetting("history-review",JSON.stringify([...new Set([...this.pendingHistoryReview().filter(n=>!replaced.has(n)),...impact.review])].sort((a,b)=>a-b)));
+      this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");
+      return {chapters:impact.chapters,affected:impact.affected,review:impact.review};
     }catch(e){this.db.exec("ROLLBACK");throw e;}
+  }
+  reviseCanon(candidate:Candidate,approved:boolean){
+    const result=this.reviseBatch([candidate],candidate.expectedRevision,approved);
+    return {chapter:candidate.chapter.number,affected:result.affected,review:result.review};
   }
   acknowledgeHistory(number:number,expectedRevision:number,approved:boolean){
     if(approved!==true||!Number.isSafeInteger(number)||!this.pendingHistoryReview().includes(number))throw Error("Confirm an affected chapter");
