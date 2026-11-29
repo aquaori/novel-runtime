@@ -114,3 +114,28 @@ test("0.5 workbench: rich draft, visual events, Copilot, outline and grounded hi
  await page.waitForFunction(()=>document.querySelector(".prose")?.textContent==="她推开门。灯还亮着。屋里很安静。");
  }finally{if(app)await app.close().catch(()=>{});await rm(dir,{recursive:true,force:true});}
 });
+
+test("1.0 closure: optional graph/audit stages and atomic two-chapter revision", {timeout:180000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),"novel-closure-e2e-"));let app;
+ try{
+ app=await _electron.launch({executablePath,args:[".","--demo"],env:{...process.env,NOVEL_RUNTIME_TEST_DIR:dir},timeout:30000});const page=await app.firstWindow();page.on("dialog",d=>d.accept());page.setDefaultTimeout(20000);
+ await page.getByText("Demo · 无网络",{exact:true}).waitFor();
+ await page.getByLabel("双向证据核验（+1）").check();await page.getByLabel("自动提取叙事图谱（+1）").check();
+ for(let i=1;i<=2;i++){
+ await page.getByPlaceholder("本章目标及明确约束").fill("写第"+i+"章");
+ await page.getByRole("button",{name:"规划并创作"}).click();
+ await page.getByRole("button",{name:"确认并提交"}).click();
+ await page.getByRole("button",{name:"第"+i+"章",exact:true}).waitFor();
+ }
+ await page.getByRole("button",{name:"创作工作台",exact:true}).click();const studio=page.getByRole("dialog",{name:"创作工作台"});
+ await studio.getByRole("button",{name:"跨章修订",exact:true}).click();
+ for(let i=1;i<=2;i++){
+ await studio.locator('input[type="number"]').fill(String(i));await studio.getByRole("button",{name:"打开章节",exact:true}).click();
+ await studio.getByLabel("批次正文").fill("修订第"+i+"章。");
+ await studio.getByRole("button",{name:"保留旧状态加入批次"}).click();await studio.getByText("第"+i+"章状态提议",{exact:true}).waitFor();
+ }
+ await studio.getByRole("button",{name:"验证完整批次"}).click();await studio.getByRole("button",{name:"提交原子修订"}).click();
+ await studio.getByRole("button",{name:"查看修订批次历史"}).click();await studio.getByRole("button",{name:"回滚最新批次"}).waitFor();
+ await studio.getByRole("button",{name:"返回正文"}).click();await page.getByRole("button",{name:"第1章",exact:true}).click();await page.getByText("修订第1章。",{exact:true}).waitFor();
+ }finally{if(app)await app.close().catch(()=>{});await rm(dir,{recursive:true,force:true});}
+});

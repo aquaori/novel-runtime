@@ -306,7 +306,7 @@ export class NovelStore {
     try{
       const impact=this.batchImpact(candidates,revision,graphInput),previous=this.events();
       const originals=candidates.map(c=>({chapter:this.chapter(c.chapter.number)!,events:previous.filter(e=>e.chapter===c.chapter.number).map(e=>({...e,status:"draft" as const})),expectedRevision:revision}));
-      this.db.prepare("INSERT INTO revision_batches(payload,created) VALUES(?,?)").run(JSON.stringify({before:originals,graph:this.storyGraph(),after:candidates.map(c=>c.chapter),revision}),Date.now());
+      this.db.prepare("INSERT INTO revision_batches(payload,created) VALUES(?,?)").run(JSON.stringify({before:originals,graph:this.storyGraph(),after:candidates.map(c=>c.chapter),afterGraph:impact.graph,revision}),Date.now());
       for(const c of candidates){
         const n=c.chapter.number,old=this.chapter(n)!;
         this.db.prepare("INSERT INTO canon_versions(chapter,payload,created) VALUES(?,?,?)").run(n,JSON.stringify({chapter:old,events:previous.filter(e=>e.chapter===n).map(e=>({...e,status:"draft"})),expectedRevision:revision}),Date.now());
@@ -330,7 +330,8 @@ export class NovelStore {
     if(approved!==true||!Number.isSafeInteger(id)||expectedRevision!==this.revision())throw Error("Confirm current rollback");
     const row=this.db.prepare("SELECT id,payload FROM revision_batches ORDER BY id DESC LIMIT 1").get();
     if(!row||Number(row.id)!==id)throw Error("Only the latest revision batch can be reverted directly");
-    const data=JSON.parse(String(row.payload)) as {before:Candidate[];graph:StoryGraph;after:Chapter[]};
+    const data=JSON.parse(String(row.payload)) as {before:Candidate[];graph:StoryGraph;after:Chapter[];afterGraph?:StoryGraph};
+    if(!data.afterGraph||JSON.stringify(this.storyGraph())!==JSON.stringify(data.afterGraph))throw Error("Story graph changed since this batch; revise manually");
     for(const c of data.after)if(JSON.stringify(this.chapter(c.number))!==JSON.stringify(c))throw Error("Chapter changed since this batch");
     return this.reviseBatch(data.before.map(c=>({...c,expectedRevision})),expectedRevision,true,data.graph);
   }
