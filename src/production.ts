@@ -1,6 +1,8 @@
 import {randomUUID} from "node:crypto";
 import {NovelStore} from "./store.js";
 import type {ModelProvider} from "./provider.js";
+import {semanticAudit} from "./semantic-audit.js";
+import {prepareDraftGraph} from "./graph-extraction.js";
 import {makeChapterPipeline} from "./chapter-pipeline.js";
 import type {ContextRecord} from "./context.js";
 import {baseline,type Scene,type SkillModule} from "./skills.js";
@@ -11,7 +13,7 @@ import {storyContext} from "./story-graph.js";
 import {memoryRecords} from "./memory.js";
 import {chooseProfile,type WorkflowChoice,type WorkflowProfile} from "./adaptive.js";
 import {defaultConfig,parseProjectConfig,type ProjectConfig} from "./project-config.js";
-export interface TaskInput {model:string;goal:string;query:string;scene:Scene;extraScenes?:Scene[];title:string;accountId?:string;profile?:WorkflowChoice;}
+export interface TaskInput {model:string;goal:string;query:string;scene:Scene;extraScenes?:Scene[];title:string;accountId?:string;profile?:WorkflowChoice;verifySemantics?:boolean;extractGraph?:boolean;}
 interface FrozenTask extends TaskInput {revision:number;number:number;records:ContextRecord[];modules:SkillModule[];config:ProjectConfig;resolvedProfile?:WorkflowProfile;}
 export function startTask(store:NovelStore,input:TaskInput,modules=baseline,semantic:ContextRecord[]=[]){
  if(store.pendingHistoryReview().length)throw Error("Review affected historical chapters before continuing");
@@ -41,10 +43,24 @@ export async function runTask(store:NovelStore,id:string,provider:ModelProvider,
  if(!["pending","running","failed"].includes(job.status))throw new Error("Task is not resumable");
  store.setJobStatus(id,"running");
  try{
-   const graph=makeChapterPipeline(new BudgetProvider(provider,input.config.requestBudget??48000),store.events(),input.modules,{read:name=>{onStage?.(name);return store.job(id)?.stages[name];},write:(name,value)=>store.stage(id,name,value)},input.config,store.constraints(),input.resolvedProfile??"standard");
+   const bounded=new BudgetProvider(provider,input.config.requestBudget??48000);
+   const graph=makeChapterPipeline(bounded,store.events(),input.modules,{read:name=>{onStage?.(name);return store.job(id)?.stages[name];},write:(name,value)=>store.stage(id,name,value)},input.config,store.constraints(),input.resolvedProfile??"standard");
    const result=await graph.invoke({records:input.records,budget:input.config.contextBudget,scene:input.scene,extraScenes:input.extraScenes??[],goal:input.goal,chapter:{number:input.number,title:input.title,body:""},revision:input.revision});
-   const candidate={...result.candidate,review:result.review,included:result.included,trace:result.trace,estimatedTokens:result.estimatedTokens,report:result.report};
+   let candidate:import("./store.js").Candidate={...result.candidate,review:result.review,included:result.included,trace:result.trace,estimatedTokens:result.estimatedTokens,report:result.report};
+   // Optional checks are independent journaled stages; never silently add model calls.
+   async function once<T>(name:string,work:()=>Promise<T>):Promise<T>{
+     onStage?.(name);const cached=store.job(id)?.stages[name];if(cached!==undefined)return cached as T;
+     const value=await work();store.stage(id,name,value);return value;
+   }
+   if(input.verifySemantics===true){
+     const included=new Set(result.included);
+     candidate={...candidate,semanticAudit:await once("semantic-audit",()=>semanticAudit(bounded,candidate,input.records.filter(r=>included.has(r.id)&&r.layer!=="outline"&&!r.text.startsWith("[未来规划"))))};
+   }
+   if(input.extractGraph===true){
+     candidate=await once("graph-extract",()=>prepareDraftGraph(store,bounded,candidate));
+     store.validateCandidateGraph(candidate);
+   }
    store.saveDraft("current",candidate,id);
-   return {candidate,review:result.review,included:result.included,findings:result.findings};
+   return {candidate,review:result.review,included:result.included,findings:[...result.findings,...store.validateCandidateGraph(candidate).map(i=>({code:i.code,severity:i.severity,message:i.message}))]};
  }catch(e){store.setJobStatus(id,"failed");throw e;}
 }
