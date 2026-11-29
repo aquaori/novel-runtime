@@ -1,0 +1,7 @@
+# Figma UI handoff / incremental implementation
+Source: user-supplied Figma export 2026-11-29, 31 screen frames and one design foundation frame, plus original generated reference designs. 1600×900, 2× PNG. No mock novel content in production.
+- Light palette: #F1F3F4 canvas, #F8F9FA panels, #DEE4E5 border, #55866F primary, #296B55 accent, #E3EFE9 selected, #F5EAE1 Canon, #FFF3E0 warning, #FBE9E7 danger. 44px title bar, 52px rail, 260px binder, 370px Copilot.
+- Implemented first increment: binder layout, volume collapse, stats from real project, tabs, pinned read-only chapter, chapter context menu, command palette, local draft save shortcut, canonical revision bar, history comparison modes, settings navigation, shared light tokens and component styling.
+- Not complete: precise Story Bible layouts, cross-chapter wizard, branch graph, six full settings pages, unified Copilot/Inspector contents, selection rewrite approval, seven context menu variants, all overlay and page visual checks. Chapter-specific Markdown export and safe chapter deletion require IPC; menu entries disabled. Keyboard search currently text matching, not pinyin.
+- Unspecified designs: small windows, dark theme, empty/loading/error states, real account/provider/updater controls, font availability. Existing backend contracts retained.
+- Verification: remote edits via connector. No local checkout or Electron run: local terminal tunnel unavailable, sandbox DNS blocked. CI required. No merge/release.

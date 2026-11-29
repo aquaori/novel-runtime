@@ -19,6 +19,7 @@ import {Dialog, DialogHeader, Icon, type IconName, usePrompts, PromptProvider, P
 import {UpdatePanel, type UpdateApi} from "./update-panel.js";
 import {resolveTaskLength} from "../src/task-length.js";
 import {chooseProfile, callCeiling, type WorkflowChoice} from "../src/adaptive.js";
+import {CommandPalette, ContextMenu, type Command, type MenuItem, type ReferenceView} from "./redesign.js";
 type Status = {
   historyReview: number[];
   embedding: {indexed: number; total: number} | null;
@@ -179,11 +180,18 @@ function App() {
   const {theme, toggleTheme} = useTheme();
   const [deskTab, setDeskTab] = useState<DeskTab>("assistant");
   const [assistantMessage, setAssistantMessage] = useState("");
+  const [paletteOpen,setPaletteOpen]=useState(false);
+  const [menu,setMenu]=useState<{x:number;y:number;items:MenuItem[]}|null>(null);
+  const [tabs,setTabs]=useState<number[]>([]);
+  const [referenceView,setReferenceView]=useState<ReferenceView|null>(null);
+  const [closedVolumes,setClosedVolumes]=useState<number[]>([]);
+  const [settingsSection,setSettingsSection]=useState<"account"|"skill"|"test">("account");
+  const [toast,setToast]=useState("");
   const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 960),
     [shelfOpen, setShelfOpen] = useState(false),
     [shelfCollapsed, setShelfCollapsed] = useState(false);
-  const [shelfWidth, setShelfWidth] = useState(() => layoutWidth("shelf", 236, 176, 360));
-  const [deskWidth, setDeskWidth] = useState(() => layoutWidth("desk", 360, 290, 560));
+  const [shelfWidth, setShelfWidth] = useState(() => layoutWidth("shelf", 260, 176, 360));
+  const [deskWidth, setDeskWidth] = useState(() => layoutWidth("desk", 370, 290, 560));
   useEffect(() => {
     try {
       localStorage.setItem("novel-runtime.shelf", String(shelfWidth));
@@ -382,9 +390,9 @@ function App() {
       if (document.querySelector("dialog[open]")) return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const k = e.key.toLowerCase();
-      if (k === "s") {
+      if (k === "k" && !utility && !guide && !configEdit) { e.preventDefault();setPaletteOpen(true); } else if(k==="f" && e.shiftKey && manuscriptActive){e.preventDefault();setFocusMode(v=>!v);} else if (k === "s") {
         e.preventDefault();
-        if (manuscriptActive && !utility && !guide && !configEdit) saveActiveChapter();
+        if(manuscriptActive && !utility && !guide && !configEdit && !busy){if(selected)showDesk("review");else void saveWorking().then(()=>setToast("草稿已保存到本地")).catch(e=>setError(String(e)));}
       } else if (k === "n" && !utility && !guide && !configEdit) {
         e.preventDefault();
         void newChapter();
@@ -505,6 +513,7 @@ function App() {
     setAssistantMessage("");
     setChapterEdits({});
     setHistoryEvidence(null);
+    setTabs([]);setReferenceView(null);setClosedVolumes([]);setMenu(null);
   }, [status?.project, status?.branch]);
   function showDesk(tab: typeof deskTab) {
     setDeskTab(tab);
@@ -561,7 +570,8 @@ function App() {
       setHistoryEvidence(null);
       setSelection("");
       setSelected(chapter);
-      setSaved("章节已保存");
+      setTabs(old=>old.includes(chapter.number)?old:[...old,chapter.number]);
+      setSaved("章节已保存");setToast("正式章节已保存");
     });
   }
   async function openChapter(number: number, replacement?: Chapter) {
@@ -577,6 +587,7 @@ function App() {
       const chapter = await api.readChapter(number);
       if (replacement) setChapterEdits((previous) => ({...previous, [number]: {...replacement, number}}));
       setSelected(chapter);
+      setTabs(old=>old.includes(number)?old:[...old,number]);
       setBackfill(null);
       setHistoryEvidence(null);
       setSelection("");
@@ -603,6 +614,39 @@ function App() {
   const activeDraft = selected ? null : result;
   const findingsCount = activeDraft?.findings.length ?? 0;
   const eventCount = activeDraft?.candidate.events.length ?? 0;
+  const totalChars=status?.chapters.reduce((n,c)=>n+c.chars,0)??0;
+  const volumeFor=(number:number)=>[...(status?.volumes??[])].filter(v=>v.startChapter<=number).sort((a,b)=>b.startChapter-a.startChapter)[0];
+  const commands:Command[]=[
+    {group:"最近访问",label:title||"当前草稿",detail:"本地草稿",icon:"pen",run:()=>void openDraft()},
+    ...(status?.chapters??[]).map(c=>({group:"章节",label:c.title,detail:"第 "+c.number+" 章 · "+c.chars.toLocaleString()+" 字",icon:"page" as const,run:()=>void openChapter(c.number)})),
+    ...(status?.documents??[]).map(d=>({group:"设定",label:d.title,detail:d.category,icon:"book" as const,run:()=>void run(async()=>{if(docDirty&&!(await confirmAction("放弃未保存的知识库输入？")))return;await saveWorking();await readKnowledge(d.id);await changeWorkspace("knowledge");})})),
+    {group:"动作",label:"新建章节",icon:"plus",shortcut:"Ctrl + N",run:()=>void newChapter()},
+    {group:"动作",label:"切换专注模式",icon:"focus",shortcut:"Ctrl + Shift + F",run:()=>{if(manuscriptActive)setFocusMode(v=>!v)}},
+    {group:"动作",label:"打开设置",icon:"settings",run:()=>setUtility("settings")},
+    {group:"动作",label:"切换小说与分支",icon:"branch",run:()=>setUtility("project")},
+    {group:"动作",label:"打开 Lab Runner",icon:"flask",run:()=>openWorkspace("lab")},
+    {group:"动作",label:"导出整书 Markdown",icon:"archive",run:()=>void run(()=>api.export())},
+    {group:"动作",label:"切换浅色 / 深色主题",icon:"sun",run:toggleTheme},
+  ];
+  async function pinChapter(number:number){try{const c=await api.readChapter(number);if(await changeWorkspace("manuscript"))setReferenceView({title:c.title,detail:"正式章节 · 只读参考",body:c.body});}catch(e){setError(String(e));}}
+  function chapterMenu(e:React.MouseEvent,number?:number){
+    e.preventDefault();if(busy)return;
+    const items:MenuItem[]=number===undefined?[
+      {label:"打开草稿",icon:"pen",run:()=>void openDraft()},
+      {label:"审核并保存为正式章节",icon:"check",run:()=>void openDraft().then(ok=>{if(ok)showDesk("review")})},
+      {label:"放弃草稿…",icon:"trash",danger:true,separator:true,run:()=>void run(async()=>{if(await confirmAction("当前工作副本及创作任务将被清除。",{title:"放弃草稿",action:"放弃草稿",destructive:true})){await api.discard();await load();}})},
+    ]:[
+      {label:"在新标签页打开",icon:"open",run:()=>void openChapter(number)},
+      {label:"在分屏中对照打开",icon:"panel",run:()=>void pinChapter(number)},
+      {label:"重命名标题",icon:"pen",separator:true,run:()=>void openChapter(number).then(()=>requestAnimationFrame(()=>chapterTitleRef.current?.focus()))},
+      {label:"查看版本历史",icon:"history",run:()=>openWorkspace("history",number)},
+      {label:"提取历史状态…",icon:"graph",run:()=>void openChapter(number).then(()=>showDesk("review"))},
+      {label:"导出本章 Markdown",icon:"download",disabled:true,separator:true,detail:"当前 IPC 仅支持整书导出"},
+      {label:"删除章节…",icon:"trash",danger:true,separator:true,disabled:true,detail:"待实现安全回退 IPC"},
+    ];setMenu({x:e.clientX,y:e.clientY,items});
+  }
+  function closeTab(number:number){if(chapterEdits[number]){setToast("请先处理本章未提交的修改");return;}setTabs(old=>old.filter(n=>n!==number));if(selected?.number===number)void openDraft();}
+  useEffect(()=>{if(!toast)return;const t=setTimeout(()=>setToast(""),3000);return()=>clearTimeout(t)},[toast]);
   const workspaceTitle = studioView?.label ?? (route.page === "knowledge" ? "知识库" : "Lab Runner");
   const workspaceIcon: IconName = studioView?.icon ?? (route.page === "knowledge" ? "archive" : "flask");
   const closeUtility = () => {
@@ -673,7 +717,9 @@ function App() {
             {status?.demo && <span className="demoStatus">{status.account}</span>}
           </div>
         </div>
+        <div className="headerBreadcrumb"><Icon name="chevron" size={12}/>{manuscriptActive?"写作工作台":workspaceTitle}{manuscriptActive&&<><Icon name="chevron" size={12}/>第 {chapterNumber} 章</>}</div>
         <div className="appActions">
+          {manuscriptActive&&<><div className="headerModes"><button className="current" onClick={()=>void openDraft()}><Icon name="pen" size={14}/>写作</button><button onClick={()=>openWorkspace("plan")}>大纲</button><button onClick={()=>showDesk("reference")}>资料</button></div><button className="quiet titleHistory" onClick={()=>openWorkspace("history",selected?.number)}><Icon name="history" size={16}/>历史记录</button><button className="quiet headerSave" disabled={busy||!status} onClick={()=>{if(selected)showDesk("review");else void saveWorking().then(()=>setToast("草稿已保存到本地")).catch(e=>setError(String(e)));}}><Icon name="check" size={15}/>{selected?(chapterChanged?"待提交修改":"已保存正式章"):(saved==="待保存"?"保存草稿":"已保存草稿")}</button></>}
           {manuscriptActive && (
             <>
               <button
@@ -768,25 +814,27 @@ function App() {
               className={"railButton" + (activeNav === page ? " current" : "")}
               key={page}
               title={label}
+              aria-label={label}
               aria-current={activeNav === page ? "page" : undefined}
               disabled={busy || !status}
               onClick={() => openWorkspace(page)}
             >
               <Icon name={icon} size={19} />
-              <span className="railLabel">{label}</span>
+              <span className="railLabel">{({manuscript:"写作",plan:"大纲",timeline:"图谱",history:"历史版本",knowledge:"故事圣经"} as Partial<Record<WorkspacePage,string>>)[page]??label}</span>
             </button>
           ))}
         </nav>
-        <div className="railFooter">
+        <div className="railFooter"><button className="railButton" aria-label="全局命令面板" title="全局命令面板 Ctrl+K" onClick={()=>setPaletteOpen(true)}><Icon name="search" size={19}/><span className="railLabel">检索</span></button>
           <button
             className={"railButton" + (route.page === "lab" ? " current" : "")}
             title="Lab Runner · 本地验收"
+            aria-label="Lab Runner · 本地验收"
             aria-current={route.page === "lab" ? "page" : undefined}
             disabled={busy || !status}
             onClick={() => openWorkspace("lab")}
           >
             <Icon name="flask" size={18} />
-            <span className="railLabel">Lab Runner · 本地验收</span>
+            <span className="railLabel">实验室</span>
           </button>
           <button
             className="railButton"
@@ -795,7 +843,7 @@ function App() {
             onClick={() => setGuide(true)}
           >
             <Icon name="help" size={18} />
-            <span className="railLabel">使用指南 · 快捷键</span>
+            <span className="railLabel">帮助</span>
           </button>
         </div>
       </aside>
@@ -806,7 +854,7 @@ function App() {
           <section className="chapterShelf" aria-label="章节目录">
             <div className="shelfHeading">
               <h2>
-                章节目录
+                书稿 <small className="shelfLocal">（本地）</small>
                 <span className="shelfCount">{status?.chapters.length ?? 0}</span>
               </h2>
               <button
@@ -828,46 +876,52 @@ function App() {
                 onChange={(e) => setChapterFilter(e.target.value)}
               />
             </label>
-            <div className="chapterList">
+            <div className="binderActions"><button className="primary" disabled={busy||!status} onClick={()=>void newChapter()}><Icon name="plus" size={15}/>新建</button><button aria-label="分卷管理" title="分卷管理" onClick={()=>openWorkspace("meta")}><Icon name="archive" size={16}/></button></div>
+            <div className="binderBook"><Icon name="book" size={16}/><b>{bookTitle}</b><small>{totalChars.toLocaleString()} 字</small></div>
+            <div className="binderLinks"><button onClick={()=>openWorkspace("plan")}><Icon name="outline" size={15}/>章节大纲</button><button onClick={()=>openWorkspace("meta")}><Icon name="graph" size={15}/>人物与规则</button><button onClick={()=>openWorkspace("knowledge")}><Icon name="archive" size={15}/>世界设定</button></div>
+            <div className="chapterList"><div className="binderSectionLabel">当前草稿</div>
               <button
                 className={"chapterRow" + (manuscriptActive && !selected ? " current" : "")}
                 aria-current={manuscriptActive && !selected ? "true" : undefined}
                 onClick={openDraft}
+                onContextMenu={e=>chapterMenu(e)}
               >
                 <Icon name="pen" size={14} />
                 <span>{title || "第" + ((status?.chapters.length ?? 0) + 1) + "章"}</span>
                 <span className="chapterBadge">草稿</span>
               </button>
+              <div className="binderSectionLabel canonLabel">正式章节 <span>Canon</span></div>
               {visibleChapters.map((c) => (
                 <React.Fragment key={c.number}>
                   {status?.volumes
                     .filter((v) => v.startChapter === c.number)
                     .map((v) => (
-                      <h3 className="volumeLabel" key={v.startChapter}>
-                        {v.title}
-                      </h3>
+                      <button className="volumeLabel" key={v.startChapter} aria-expanded={!closedVolumes.includes(v.startChapter)} onClick={()=>setClosedVolumes(old=>old.includes(v.startChapter)?old.filter(n=>n!==v.startChapter):[...old,v.startChapter])}><Icon name={closedVolumes.includes(v.startChapter)?"chevron":"down"} size={13}/><Icon name="archive" size={15}/>{v.title}</button>
                     ))}
-                  <button
-                    className={"chapterRow" + (manuscriptActive && selected?.number === c.number ? " current" : "")}
+                  {(!closedVolumes.includes(volumeFor(c.number)?.startChapter??-1)||!!chapterFilter)&&<button
+                    className={"chapterRow canonRow" + (manuscriptActive && selected?.number === c.number ? " current" : "")}
                     aria-current={manuscriptActive && selected?.number === c.number ? "true" : undefined}
                     disabled={busy}
                     onClick={() => void openChapter(c.number)}
+                    onContextMenu={e=>chapterMenu(e,c.number)} aria-label={chapterEdits[c.number]?.title??c.title}
                   >
                     <Icon name="page" size={14} />
                     <span>{chapterEdits[c.number]?.title ?? c.title}</span>
                     {chapterEdits[c.number] && <span className="unsavedDot" aria-label="未保存" />}
-                  </button>
+                    {status?.historyReview.includes(c.number)&&<span className="reviewBadge">复核</span>}<small className="chapterWords">{c.chars.toLocaleString()}</small>
+                  </button>}
                 </React.Fragment>
               ))}
               {status && !visibleChapters.length && (
                 <p className="shelfEmpty">{chapterFilter ? "没有匹配的章节" : "提交的章节会出现在这里"}</p>
               )}
             </div>
-          </section>
+          </section><section className="binderStatistics"><header><Icon name="outline" size={16}/><b>写作统计</b></header><div><span>正式章节<strong>{status?.chapters.length??0}</strong></span><span>累计字数<strong>{totalChars.toLocaleString()}</strong></span></div><div className="binderStatsFoot">当前草稿 <b>{selected?"—":chars.toLocaleString()+" 字"}</b></div></section>
         </div>
       </aside>
 
       <main hidden={!manuscriptActive} className="manuscript" id="manuscript" tabIndex={-1} ref={skipTarget}>
+        <nav className="editorTabs" aria-label="编辑器标签页"><button className={!selected?"active":""} aria-label="打开草稿标签页" onClick={()=>void openDraft()}><Icon name="pen" size={15}/>{title||"当前草稿"}</button>{tabs.map(n=><div className={"editorTab"+(selected?.number===n?" active":"")} key={n} onContextMenu={e=>chapterMenu(e,n)}><button aria-label={"打开标签页："+(status?.chapters.find(c=>c.number===n)?.title??n)} onClick={()=>void openChapter(n)}><Icon name="page" size={15}/>{status?.chapters.find(c=>c.number===n)?.title??("第 "+n+" 章")}</button><button className="tabClose" aria-label={"关闭第 "+n+" 章标签页"} onClick={()=>closeTab(n)}><Icon name="close" size={12}/></button></div>)}{referenceView&&<div className="editorTab"><Icon name="book" size={15}/>{referenceView.title}<button className="tabClose" aria-label="关闭参考" onClick={()=>setReferenceView(null)}><Icon name="close" size={12}/></button></div>}<button className="tabAdd" aria-label="打开其他章节或设定" onClick={()=>setPaletteOpen(true)}><Icon name="plus" size={16}/></button></nav>
         <header className="documentHeader">
           <div className="documentTrail">
             <Icon name="page" size={16} />
@@ -894,12 +948,14 @@ function App() {
                 <span>版本</span>
               </button>
             )}
-            <button className="primary saveChapter" disabled={!allowSave} onClick={saveActiveChapter}>
+            <button className="primary saveChapter" aria-label="保存章节" disabled={!allowSave} onClick={saveActiveChapter}>
               <Icon name="check" size={16} />
-              保存章节
+              {selected?"保存新版本":"审核并保存为正式章节"}
             </button>
           </div>
         </header>
+        {selected&&chapterChanged&&<div className="canonChangeBar"><Icon name="history" size={20}/><div><b>正式章节有未提交的修改</b><small>已入库版本保持不变，重新核对后保存新版本。</small></div><button disabled={busy} onClick={()=>void run(async()=>{if(await confirmAction("放弃对本章的未提交修改？")){setChapterEdits(old=>{const next={...old};delete next[selected.number];return next});setHistoryEvidence(null);}})}>放弃修改</button><button disabled={busy} onClick={()=>showDesk("review")}>重新核对</button><button className="primary" disabled={!allowSave} onClick={saveActiveChapter}>保存新版本</button></div>}
+        <div className="editorSplit">{referenceView&&<aside className="pinnedReference"><header><Icon name="book" size={16}/><b>钉选参考</b><button className="iconButton" aria-label="取消钉选" onClick={()=>setReferenceView(null)}><Icon name="close" size={15}/></button></header><h2>{referenceView.title}</h2><small>{referenceView.detail}</small><div className="referenceText">{referenceView.body}</div></aside>}
         <div className="manuscriptScroll">
           {!!status?.historyReview.length && (
             <div className="notice">
@@ -916,7 +972,7 @@ function App() {
           )}
           <article className="paper chapterPaper" aria-label="章节编辑">
             <div className="paperIndex">
-              <span className="folioRule" />第 {chapterNumber} 章
+              <span className="folioRule" />{volumeFor(chapterNumber)?.title??bookTitle} · 第 {chapterNumber} 章<span className="paperMeta"><span className={selected?"canonStamp":"draftStamp"}>{selected?"Canon":"草稿"}</span><small>{chars.toLocaleString()} 字</small></span>
             </div>
             <input
               ref={chapterTitleRef}
@@ -936,7 +992,7 @@ function App() {
               stream={!selected && busy ? stream : ""}
             />
           </article>
-        </div>
+        </div></div>
         <footer className="documentFooter">
           <div className="documentStatus">
             <span>{chars.toLocaleString()} 汉字</span>
@@ -1004,6 +1060,7 @@ function App() {
             <Icon name="close" size={15} />
           </button>
         </div>
+        <nav className="deskPrimaryTabs" aria-label="创作与校验"><button aria-pressed={deskTab==="assistant"||deskTab==="compose"} onClick={()=>showDesk("assistant")}><Icon name="spark" size={17}/>Copilot 助手</button><button aria-pressed={deskTab==="review"||deskTab==="reference"} onClick={()=>showDesk("review")}><Icon name="check" size={17}/>Inspector 检查器</button></nav>
         <nav className="deskTabs" aria-label="写作侧栏页面">
           <button aria-pressed={deskTab === "assistant"} onClick={() => showDesk("assistant")}>
             AI 助手
@@ -1976,6 +2033,9 @@ function App() {
         </main>
       )}
 
+      {paletteOpen&&<CommandPalette commands={commands} disabled={busy} onClose={()=>setPaletteOpen(false)}/>}
+      {menu&&<ContextMenu {...menu} onClose={()=>setMenu(null)}/>}
+      {toast&&<div className="nrToast" role="status"><Icon name="check" size={20}/><span>{toast}</span><button className="iconButton" aria-label="关闭通知" onClick={()=>setToast("")}><Icon name="close" size={14}/></button></div>}
       {utility === "project" && (
         <Dialog label="小说与分支" className="managementDialog" onClose={closeUtility}>
           <DialogHeader title="小说与分支" detail={bookTitle} onClose={closeUtility} closeDisabled={busy} />
@@ -2176,14 +2236,14 @@ function App() {
 
       {utility === "settings" && (
         <Dialog label="设置" className="managementDialog" onClose={closeUtility}>
-          <DialogHeader title="设置" onClose={closeUtility} closeDisabled={busy} />
+          <DialogHeader title="设置与工程中心" onClose={closeUtility} closeDisabled={busy} />
           {error && (
             <p className="error dialogError" role="alert">
               {error}
             </p>
           )}
-          <div className="managementGrid settingsGrid">
-            <section>
+          <div className="settingsWorkspace"><nav className="settingsNavigation" aria-label="设置分类"><button aria-current={settingsSection==="account"?"page":undefined} onClick={()=>setSettingsSection("account")}><Icon name="settings" size={18}/>模型与账户</button><button aria-current={settingsSection==="skill"?"page":undefined} onClick={()=>setSettingsSection("skill")}><Icon name="pen" size={18}/>写作 Skill 与语言基线</button><button disabled={!status||busy} onClick={()=>{if(status){setUtility(null);setConfigEdit({...status.config})}}}><Icon name="outline" size={18}/>项目与篇幅参数</button><button onClick={()=>setUtility("project")}><Icon name="book" size={18}/>书架、导出与备份</button><button onClick={()=>{setUtility(null);openWorkspace("lab")}}><Icon name="flask" size={18}/>Lab Runner 本地验收</button><button onClick={toggleTheme}><Icon name={theme==="dark"?"sun":"moon"} size={18}/>切换外观</button><button aria-current={settingsSection==="test"?"page":undefined} onClick={()=>setSettingsSection("test")}><Icon name="flask" size={18}/>独立匿名测试</button></nav><div className="managementGrid settingsGrid">
+            <section hidden={settingsSection!=="account"}>
               <h3>模型账户</h3>
               <p className="muted">{status?.account ?? "未连接 ChatGPT"}</p>
               {!status?.demo && !!status?.accounts.length && (
@@ -2269,8 +2329,8 @@ function App() {
                 </>
               )}
             </section>
-            <section>
-              <h3>写作 Skill</h3>
+            <section hidden={settingsSection!=="skill"}>
+              <h3>写作 Skill 与语言基线</h3>
               <p className="muted">
                 {status?.skill.length ? "已启用模块 " + status.skill.join("、") : "尚未导入写作 Skill"}
               </p>
@@ -2319,7 +2379,7 @@ function App() {
                 移除深读参考
               </button>
             </section>
-            <section>
+            <section hidden={settingsSection!=="test"}>
               <h3>独立匿名测试</h3>
               <label>
                 命题
@@ -2350,7 +2410,7 @@ function App() {
               </button>
               <small>{benchResult || "只将匿名正文交给评审；private 目录保存映射和中间结果。"}</small>
             </section>
-          </div>
+          </div></div>
         </Dialog>
       )}
 

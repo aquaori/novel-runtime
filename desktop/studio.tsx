@@ -1876,6 +1876,8 @@ function HistoryPanel({
   const [chapter, setChapter] = useState<Chapter | null>(null);
   const [versions, setVersions] = useState<Awaited<ReturnType<StudioApi["canonVersions"]>>>([]);
   const [chosen, setChosen] = useState<number | null>(null);
+  const [diffView,setDiffView]=useState<"split"|"inline"|"read">("split");
+  const [onlyChanges,setOnlyChanges]=useState(false);
   const prior = versions.find((version) => version.id === chosen);
   async function open(n: number) {
     const [current, previous] = await Promise.all([api.readChapter(n), api.canonVersions(n)]);
@@ -1986,9 +1988,10 @@ function HistoryPanel({
                 </button>
               </div>
             )}
-            {prior ? (
+            {prior&&<div className="versionComparisonToolbar"><div><b>对比版本</b><span className="versionTag">A · {new Date(prior.created).toLocaleString()}</span><span className="versionTag">B · 当前版本</span></div><div><label className="checkRow"><input type="checkbox" checked={onlyChanges} onChange={e=>setOnlyChanges(e.target.checked)}/>仅显示差异</label><select aria-label="版本对比模式" value={diffView} onChange={e=>setDiffView(e.target.value as typeof diffView)}><option value="split">并排对照</option><option value="inline">行内 Diff</option><option value="read">纯净阅读</option></select></div></div>}
+            {prior&&diffView==="split"?<div className="versionSplit" aria-label="并排版本对比">{(["A","B"] as const).map(side=><article key={side}><header><span>{side}</span><b>{side==="A"?"归档版本":"当前版本"}</b><small>{side==="A"?new Date(prior.created).toLocaleString():"当前"}</small></header><h2>{side==="A"?prior.candidate.chapter.title:chapter.title}</h2>{diffLines(prior.candidate.chapter.body,chapter.body).filter(line=>(side==="A"?line.kind!=="add":line.kind!=="remove")&&(!onlyChanges||line.kind==="add"||line.kind==="remove")).map((line,i)=><p key={i} className={line.kind}>{line.text||" "}</p>)}</article>)}</div>:prior&&diffView==="inline"? (
               <div className="preview diff versionDiff" aria-label="与当前版本的差异">
-                {diffLines(prior.candidate.chapter.body, chapter.body).map((line, index) => (
+                {diffLines(prior.candidate.chapter.body, chapter.body).filter(l=>!onlyChanges||l.kind==="add"||l.kind==="remove").map((line, index) => (
                   <div key={index} className={line.kind}>
                     {line.kind === "add" ? "+ " : line.kind === "remove" ? "− " : "  "}
                     {line.text}
