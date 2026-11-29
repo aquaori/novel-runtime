@@ -980,7 +980,6 @@ function App() {
               </button>
             </div>
           )}
-          <div className="workspaceContent">
           {error && !utility && !configEdit && (
             <p role="alert" className="error manuscriptAlert">
               {error.replace(/^Error invoking remote method '[^']+': Error: /, "")}
@@ -1813,6 +1812,7 @@ function App() {
               {activeNav==="history"&&<button onClick={()=>setUtility("project")}><Icon name="branch" size={16}/>剧情分支管理</button>}
             </nav>
           )}
+          <div className="workspaceContent">
           {error && !utility && !configEdit && (
             <p className="error workspaceError" role="alert">
               {error}
