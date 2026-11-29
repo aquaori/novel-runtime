@@ -35,9 +35,12 @@ import {benchmarkTasks,runBenchmark,maxBenchCalls,type BenchMode} from "../src/b
 import {parseLabConfig,runLab,labMaxCalls,type LabReport} from "../src/lab.js";
 import {writeLabReport,importPreviousLab} from "../src/lab-report.js";
 import {selectedLabCases} from "../src/lab-catalog.js";
+import {UpdateManager} from "./update-manager.js";
+import {snapshotProjects,parseWorkspace,atomicText} from "../src/update-backup.js";
 const dir=dirname(fileURLToPath(import.meta.url));
 let store:NovelStore,win:BrowserWindow,session:Session|undefined,hostId:string, busy=false;
 let credentials:string;
+let updates:UpdateManager|undefined, installing=false;
 let vault:AccountVault={profiles:[]};
 let modules:SkillModule[]=baseline;
 let root:string, projectRoot:string, library:ProjectLibrary, project="legacy", branch="main", controller:AbortController|undefined;
@@ -55,7 +58,7 @@ async function access(){if(!session)throw new Error("Connect ChatGPT first");if(
 function requireString(x:unknown,max=1000000){if(typeof x!=="string"||x.length>max)throw new Error("Invalid input");return x;}
 function handler(name:string,fn:(arg:any)=>unknown){
  ipcMain.handle(name,async(e,arg)=>{if(e.sender!==win.webContents||e.senderFrame!==win.webContents.mainFrame)throw new Error("Unauthorized IPC");
- if(busy)throw new Error("Another task is active");busy=true;controller=new AbortController();try{return await fn(arg);}finally{busy=false;controller=undefined;stage="";}});
+ if(busy||installing)throw new Error("Another task is active");busy=true;controller=new AbortController();try{return await fn(arg);}finally{busy=false;controller=undefined;stage="";}});
 }
 function provider(model:string):ModelProvider{
  if(demo){return {async generate(req){if(req.instructions.includes("分类整理知识库"))return JSON.stringify({description:"演示提案",change:{kind:"knowledge",documents:[{id:"demo-proposed",title:"演示资料",body:"示例整理结果",required:false,status:"proposed",category:"notes",effectiveChapter:0}]}});if(req.instructions.includes("作者协作助手"))return JSON.stringify({type:"answer",reply:"这是离线演示。正式模式可读取当前工程并提议修改。"});if(req.instructions.includes("叙事图谱增量"))return "{}";if(req.instructions.includes("仅完成作者要求的局部修改")){const x=JSON.parse(req.context);return JSON.stringify([{quote:x.selection,replacement:x.selection+"（演示修改）"}]);}if(req.instructions.includes("语义一致性核验"))return "[]";if(req.instructions.includes("历史摘要"))return "示例历史摘要，需作者核对。";if(req.instructions.includes("提取本章"))return "[]";if(req.instructions.includes("审稿"))return "示例审稿：已完成。";if(req.instructions.includes("拟定"))return "她回到家，发现一盏灯。";return "她推开门，屋里的灯还亮着。";}};}
@@ -77,7 +80,13 @@ const instance=app.requestSingleInstanceLock();
 if(!instance)app.quit();
 if(instance)app.whenReady().then(()=>{
  root=app.getPath("userData");mkdirSync(root,{recursive:true,mode:0o700});library=new ProjectLibrary(root);
- openProject("legacy");
+ const currentVersion=app.getVersion(),versionFile=join(root,"last-app-version");
+ let previousVersion="unknown";try{previousVersion=readFileSync(versionFile,"utf8").trim();}catch{}
+ let workspace={project:"legacy",branch:"main"};
+ try{workspace=parseWorkspace(JSON.parse(readFileSync(join(root,"workspace.json"),"utf8")));}catch{}
+ if(!demo&&previousVersion!==currentVersion)snapshotProjects(root,previousVersion,currentVersion,workspace);
+ try{openProject(workspace.project);if(workspace.branch!=="main"&&branchList().includes(workspace.branch))openBranch(workspace.branch);}catch{openProject("legacy");}
+ if(!demo)atomicText(versionFile,currentVersion);
  const hp=join(root,"host-id");if(existsSync(hp))hostId=readFileSync(hp,"utf8");else{hostId=makeHostId();writeFileSync(hp,hostId,{mode:0o600});}
  credentials=join(root,"credentials.enc");
  if(!demo&&existsSync(credentials)&&safeStorage.isEncryptionAvailable()){try{
@@ -90,6 +99,24 @@ if(instance)app.whenReady().then(()=>{
  win.webContents.session.setPermissionCheckHandler(()=>false);
  win.webContents.setWindowOpenHandler(()=>({action:"deny"}));
  win.webContents.on("will-navigate",event=>event.preventDefault());
+ updates=new UpdateManager(root,join(dir,"update-trust.json"),demo,status=>{if(!win.isDestroyed())win.webContents.send("novel:updateStatus",status);},()=>{installing=false;});
+ for(const [name,action] of Object.entries({updateStatus:()=>updates!.get(),updateCheck:()=>updates!.check(),updateDownload:()=>updates!.download(),updateChannel:(arg:unknown)=>updates!.channel(arg)})){
+  ipcMain.handle("novel:"+name,(e,arg)=>{if(e.sender!==win.webContents||e.senderFrame!==win.webContents.mainFrame)throw Error("Unauthorized IPC");if(installing&&name!=="updateStatus")throw Error("Installation active");return action(arg);});
+ }
+ handler("novel:updateInstall",async a=>{
+  if(a?.approved!==true||a.project!==project||a.branch!==branch||a.revision!==store.revision())throw Error("Save the current workspace and retry");
+  installing=true;
+  try{
+   const result=await updates!.install(()=>{
+    const state={project,branch};
+    const path=snapshotProjects(root,app.getVersion(),updates!.get().target??"unknown",state);
+    atomicText(join(root,"workspace.json"),JSON.stringify(state));
+    return path;
+   });
+   if(result.phase!=="installing")installing=false;
+   return result;
+  }catch(e){installing=false;throw e;}
+ });
  handler("novel:studioStatus",()=>{
  const graph=store.storyGraph();return {revision:store.revision(),plan:store.plan(),planVersions:store.planVersions(),messages:store.copilotMessages(),copilotTrace:JSON.parse(store.getSetting("copilot-trace")??"[]"),writingTask:JSON.parse(store.getSetting("copilot-writing-task")??"null"),proposals:store.pendingProposals(),graph,graphIssues:auditStoryGraph(graph,n=>store.chapter(n)?.body,store.chapterCount()),analytics:narrativeAnalytics(graph,store.chapterList()),summaries:store.summaryStatus(),historyReview:store.pendingHistoryReview(),chapters:store.chapterList(),documents:store.documentList(),entities:store.entities(),constraints:store.constraints(),volumes:store.volumes()};
  });
@@ -348,4 +375,4 @@ if(instance)app.whenReady().then(()=>{
  handler("novel:export",async()=>{const r=await dialog.showSaveDialog(win,{defaultPath:"novel.md",filters:[{name:"Markdown",extensions:["md"]}]});if(r.canceled||!r.filePath)return false;writeFileSync(r.filePath,store.chapters().map(c=>"# "+c.title+"\n\n"+c.body).join("\n\n"),"utf8");return true;});
  win.loadFile(join(dir,"index.html"));
 }).catch(e=>{console.error("Application startup failed:",e instanceof Error?e.message:String(e));app.exit(1);});
-app.on("window-all-closed",()=>{controller?.abort();store?.close();app.quit();});
+app.on("window-all-closed",()=>{updates?.stop();controller?.abort();store?.close();app.quit();});
