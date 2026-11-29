@@ -1,0 +1,15 @@
+import {readFileSync,writeFileSync,statSync,createReadStream} from "node:fs";
+import {join} from "node:path";
+import {createPrivateKey,createPublicKey,sign,verify} from "node:crypto";
+import {inspectPackage} from "./check-update-package.mjs";
+const dir=process.argv[2]??"release",version=JSON.parse(readFileSync("package.json","utf8")).version;
+if(!/^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/.test(version))throw Error("Invalid release version");
+if(!process.env.NR_UPDATE_PRIVATE_KEY||!process.env.NR_UPDATE_PUBLIC_KEY)throw Error("Release signing keys missing");
+const key=createPrivateKey(process.env.NR_UPDATE_PRIVATE_KEY),pub=createPublicKey(process.env.NR_UPDATE_PUBLIC_KEY);
+if(key.asymmetricKeyType!=="ed25519"||pub.asymmetricKeyType!=="ed25519"||!createPublicKey(key).export({format:"der",type:"spki"}).equals(pub.export({format:"der",type:"spki"})))throw Error("Release signing keys do not match");
+const trust=JSON.parse(readFileSync(join(dir,"update-trust.json"),"utf8"));
+if(!trust.publicKey||!createPublicKey(trust.publicKey).export({format:"der",type:"spki"}).equals(pub.export({format:"der",type:"spki"})))throw Error("Release signing key differs from embedded key");
+const manifest=Buffer.from(JSON.stringify(await inspectPackage(dir,version)));
+const signature=sign(null,manifest,key);if(!verify(null,manifest,pub,signature))throw Error("Signature self-check failed");
+writeFileSync(join(dir,"update-manifest.json"),manifest);writeFileSync(join(dir,"update-manifest.sig"),signature);
+console.log("Verified signed update manifest for "+version);

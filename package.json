@@ -1,0 +1,91 @@
+{
+  "name": "novel-runtime",
+  "version": "1.0.0-rc.4",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "tsx --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "demo": "tsx src/demo.ts",
+    "build": "node scripts/build.mjs",
+    "start": "npm run build && electron .",
+    "benchmark": "tsx --test tests/benchmark.test.ts",
+    "start:demo": "npm run build && electron . --demo",
+    "test:e2e": "node --test tests/desktop.e2e.mjs",
+    "package:win": "npm run build && electron-builder --win nsis portable --x64 --publish never",
+    "install:electron": "install-electron",
+    "benchmark:pack": "node scripts/benchmark-pack.mjs",
+    "lab:source": "node scripts/lab-source.mjs",
+    "update:key": "node scripts/setup-update-key.mjs"
+  },
+  "dependencies": {
+    "@langchain/langgraph": "^0.2.74",
+    "@langchain/core": "^0.3.40",
+    "jose": "^6.0.11",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "js-tiktoken": "1.0.21",
+    "@tiptap/react": "3.30.3",
+    "@tiptap/pm": "3.30.3",
+    "@tiptap/starter-kit": "3.30.3",
+    "@tiptap/markdown": "3.30.3",
+    "electron-updater": "6.8.12"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "electron": "45.5.0",
+    "esbuild": "^0.25.5",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6",
+    "electron-builder": "^26.18.0",
+    "playwright": "^1.55.1",
+    "js-yaml": "4.3.2",
+    "@electron/asar": "3.4.1"
+  },
+  "main": "dist/main.mjs",
+  "build": {
+    "appId": "io.aquaori.novelruntime",
+    "productName": "Novel Runtime",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "signAndEditExecutable": false
+    },
+    "asar": true,
+    "npmRebuild": false,
+    "nsis": {
+      "artifactName": "Novel-Runtime-Setup-${version}.${ext}",
+      "oneClick": true,
+      "perMachine": false,
+      "allowElevation": false,
+      "differentialPackage": true
+    },
+    "portable": {
+      "artifactName": "Novel-Runtime-Portable-${version}.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://github.com/aquaori/novel-runtime/releases/download/",
+        "channel": "latest"
+      }
+    ],
+    "detectUpdateChannel": false
+  },
+  "description": "Local-first Chinese long-form fiction harness",
+  "author": "Novel Runtime contributors"
+}
