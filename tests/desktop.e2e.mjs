@@ -161,6 +161,19 @@ test("Lab Runner desktop: offline and mock live suites write reports without mod
  assert.ok(reports.every(x=>!x.includes("真实工作副本的测试标记")));
  const parsed=reports.map(x=>JSON.parse(x));assert.ok(parsed.some(x=>x.mode==="offline"&&x.calls===0&&x.cases.every(c=>c.status==="pass")));
  const mock=parsed.find(x=>x.mode==="mock");assert.ok(mock);assert.equal(mock.calls,13);assert.deepEqual(mock.cases.filter(c=>c.status!=="pass").map(c=>[c.id,c.detail]),[]);
+ // Create a historical report with a single failure, then verify UI-level selective rerun.
+ const oldPath=join(dir,"previous-report.json");
+ const old={...mock,cases:mock.cases.map(c=>c.id==="live-harness"?{...c,status:"fail",detail:"previous failure"}:c)};
+ const {writeFile}=await import("node:fs/promises");await writeFile(oldPath,JSON.stringify(old));
+ await app.evaluate(({dialog},path)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]});},oldPath);
+ await lab.getByRole("button",{name:"导入历史报告"}).click();
+ await lab.getByRole("heading",{name:/历史报告/}).waitFor();
+ assert.equal(await lab.getByRole("checkbox",{name:"live-harness",exact:true}).isChecked(),true);
+ assert.equal(await lab.getByRole("checkbox",{name:"live-targeted-edit",exact:true}).isChecked(),false);
+ await app.evaluate(({dialog},path)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]});},output);
+ await lab.getByRole("button",{name:"运行验收"}).click();await lab.getByText("报告已保存",{exact:true}).waitFor();
+ const reruns=await Promise.all((await readdir(output)).map(async d=>JSON.parse(await readFile(join(output,d,"private","report.json"),"utf8"))));
+ const rerun=reruns.find(r=>r.config.sourceRunId===mock.id);assert.ok(rerun);assert.equal(rerun.calls,6);assert.deepEqual(rerun.cases.map(c=>[c.id,c.status]),[["live-harness","pass"]]);
  await lab.getByRole("button",{name:"关闭",exact:true}).click();
  const after=await page.evaluate(()=>window.novel.status());
  assert.equal(after.revision,before.revision);assert.equal(after.working.body,before.working.body);assert.equal(after.working.title,before.working.title);assert.deepEqual(after.usage,before.usage);assert.deepEqual(after.chapters,before.chapters);

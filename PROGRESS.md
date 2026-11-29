@@ -9,3 +9,9 @@
 ## Local acceptance extension
 
 - RC.1 baseline CI 46208622160: Linux and Windows succeeded. Lab Runner adds packaged synthetic offline checks, opt-in real-account inference, hard request cap, structured report, separate blind samples and source regression command with traces. Actual Windows account-run report is still required; mocked CI does not establish live inference or literary quality.
+
+## RC.3
+
+- Real RC.2 run 27222984: 15/16 passed, live-harness blocked by initial-state preconditions. Fix separates observed previous values from confirmed database guards and passes explicit state snapshot to extraction. Durable events prioritized; only explicitly transient unknown unprotected state chains may be excluded.
+- Per-task length presets/explicit ranges, frozen candidate budget and consistent audit; range conflicts rejected before generation.
+- Historical ZIP/JSON import, exact case selection, source run lineage and direct failure findings. Regression fixture derived from actual five synthetic extraction events. Real model revalidation remains required.

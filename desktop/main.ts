@@ -33,7 +33,8 @@ import {auditStoryGraph,narrativeAnalytics} from "../src/story-graph.js";
 import {chooseProfile,contextPolicy} from "../src/adaptive.js";
 import {benchmarkTasks,runBenchmark,maxBenchCalls,type BenchMode} from "../src/benchmark.js";
 import {parseLabConfig,runLab,labMaxCalls,type LabReport} from "../src/lab.js";
-import {writeLabReport} from "../src/lab-report.js";
+import {writeLabReport,importPreviousLab} from "../src/lab-report.js";
+import {selectedLabCases} from "../src/lab-catalog.js";
 const dir=dirname(fileURLToPath(import.meta.url));
 let store:NovelStore,win:BrowserWindow,session:Session|undefined,hostId:string, busy=false;
 let credentials:string;
@@ -220,16 +221,17 @@ if(instance)app.whenReady().then(()=>{
   const c=a.candidate as Candidate;if(!c||!Array.isArray(c.events)||c.events.length>100)throw Error("Invalid candidate");
   store.commitBackfill(c,a.approved===true);return true;
  });
+ handler("novel:labImport",async()=>{const r=await dialog.showOpenDialog(win,{properties:["openFile"],filters:[{name:"Lab 历史报告",extensions:["zip","json"]}]});if(r.canceled||!r.filePaths[0])return null;const path=r.filePaths[0];if(statSync(path).size>100000000)throw Error("Report exceeds 100 MB");return importPreviousLab(readFileSync(path));});
  handler("novel:labRun",async a=>{
-  const config=parseLabConfig(a),live=labMaxCalls(config.suites)>0;
+  const config=parseLabConfig(a),selected=selectedLabCases(config.suites,config.caseIds),live=labMaxCalls(config.suites,config.caseIds)>0,embedding=selected.some(c=>c.suite==="embedding"),needsSkill=selected.some(c=>c.suite==="benchmark"&&!c.id.endsWith("-native"));
   if(live&&!demo&&(!session||!catalog.has(config.model)))throw Error("Connect and choose a model from the account catalog");
-  if(config.suites.includes("benchmark")&&(!config.includeImportedSkill||!modules.some(m=>m.id==="A")))throw Error("Import novel-writing Skill and explicitly enable it before running comparison");
+  if(needsSkill&&(!config.includeImportedSkill||!modules.some(m=>m.id==="A")))throw Error("Import novel-writing Skill and explicitly enable it before running comparison");
   const target=await dialog.showOpenDialog(win,{properties:["openDirectory","createDirectory"]});if(target.canceled||!target.filePaths[0])return null;
-  const approved=await dialog.showMessageBox(win,{type:"warning",buttons:["取消","开始验收"],defaultId:0,cancelId:0,message:live?(demo?"模拟模型验收":"真实模型验收，最多 "+config.maxCalls+" 次请求"):"离线验收（0 次模型请求）",detail:"使用独立内存数据库和合成小说；不读取正式正文、设定或凭据文件。"+(config.includeImportedSkill?" 写作对照实验将使用当前已导入的标准 Skill 模块。":"")+(config.suites.includes("embedding")?" 将向本机 Ollama 发送合成资料。":"")+" 报告保存在本地，不自动上传。"});
+  const approved=await dialog.showMessageBox(win,{type:"warning",buttons:["取消","开始验收"],defaultId:0,cancelId:0,message:live?(demo?"模拟模型验收":"真实模型验收，所选用例最多 "+labMaxCalls(config.suites,config.caseIds)+" 次请求"):"离线验收（0 次模型请求）",detail:"将执行 "+selected.length+" 项用例："+selected.map(c=>c.id).join("、")+"。\n使用独立内存数据库和合成小说；不读取正式正文、设定或凭据文件。"+(config.includeImportedSkill?" 写作对照实验将使用当前已导入的标准 Skill 模块。":"")+(embedding?" 将向本机 Ollama 发送合成资料。":"")+" 报告保存在本地，不自动上传。"});
   if(approved.response!==1)return null;
   const out=join(target.filePaths[0],"novel-lab-"+randomUUID());mkdirSync(out,{mode:0o700});
-  const mode=live?(demo?"mock":"live"):config.suites.includes("embedding")?"local":"offline";
-  const report=await runLab({config,mode,version:app.getVersion(),signal:controller?.signal,modules:config.includeImportedSkill?modules:undefined,embeddingProvider:config.suites.includes("embedding")?new OllamaEmbedding(config.embeddingModel!):undefined,
+  const mode=live?(demo?"mock":"live"):embedding?"local":"offline";
+  const report=await runLab({config,mode,version:app.getVersion(),signal:controller?.signal,modules:config.includeImportedSkill?modules:undefined,embeddingProvider:embedding?new OllamaEmbedding(config.embeddingModel!):undefined,
    providerFactory:live?usage=>demo?{async generate(req){
     if(req.instructions.includes("仅完成作者要求的局部修改")){const x=JSON.parse(req.context);return JSON.stringify([{quote:x.selection,replacement:"屋里静悄悄的。"}]);}
     if(req.instructions.includes("LAB_OK_731")){req.onDelta?.("LAB_OK_731");return "LAB_OK_731";}
