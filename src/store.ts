@@ -14,7 +14,7 @@ import {digestChapters,parseMemory,type MemorySummary} from "./memory.js";
 
 export interface WorkingCopy {number:number;title:string;body:string;revision:number;updatedAt:number;}
 export interface Chapter { number: number; title: string; body: string; }
-export interface Candidate { chapter: Chapter; events: NarrativeEvent[]; expectedRevision: number; review?:string; included?:string[]; trace?:import("./context.js").CompiledContext["trace"]; estimatedTokens?:number; report?:import("./review.js").ReviewReport; graph?:StoryGraph; }
+export interface Candidate { chapter: Chapter; events: NarrativeEvent[]; expectedRevision: number; review?:string; included?:string[]; trace?:import("./context.js").CompiledContext["trace"]; estimatedTokens?:number; report?:import("./review.js").ReviewReport; graph?:StoryGraph; semanticAudit?:import("./semantic-audit.js").SemanticAudit; }
 export class NovelStore {
   private readonly db: DatabaseSync;
   constructor(path: string) {

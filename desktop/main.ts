@@ -23,6 +23,7 @@ import {applyEdits,parseReview,structuredReviewPrompt} from "../src/review.js";
 import {OllamaEmbedding,fuseContext} from "../src/semantic.js";
 import {parseKnowledgeMeta} from "../src/knowledge.js";
 import {runCopilot,initializeProject} from "../src/copilot.js";
+import {semanticAudit} from "../src/semantic-audit.js";
 import {proposeGraph,prepareDraftGraph} from "../src/graph-extraction.js";
 import {parsePlan,planImpact} from "../src/planner.js";
 import {auditStoryGraph,narrativeAnalytics} from "../src/story-graph.js";
@@ -51,7 +52,7 @@ function handler(name:string,fn:(arg:any)=>unknown){
  if(busy)throw new Error("Another task is active");busy=true;controller=new AbortController();try{return await fn(arg);}finally{busy=false;controller=undefined;stage="";}});
 }
 function provider(model:string):ModelProvider{
- if(demo){return {async generate(req){if(req.instructions.includes("分类整理知识库"))return JSON.stringify({description:"演示提案",change:{kind:"knowledge",documents:[{id:"demo-proposed",title:"演示资料",body:"示例整理结果",required:false,status:"proposed",category:"notes",effectiveChapter:0}]}});if(req.instructions.includes("作者协作助手"))return JSON.stringify({type:"answer",reply:"这是离线演示。正式模式可读取当前工程并提议修改。"});if(req.instructions.includes("叙事图谱增量"))return "{}";if(req.instructions.includes("历史摘要"))return "示例历史摘要，需作者核对。";if(req.instructions.includes("提取本章"))return "[]";if(req.instructions.includes("审稿"))return "示例审稿：已完成。";if(req.instructions.includes("拟定"))return "她回到家，发现一盏灯。";return "她推开门，屋里的灯还亮着。";}};}
+ if(demo){return {async generate(req){if(req.instructions.includes("分类整理知识库"))return JSON.stringify({description:"演示提案",change:{kind:"knowledge",documents:[{id:"demo-proposed",title:"演示资料",body:"示例整理结果",required:false,status:"proposed",category:"notes",effectiveChapter:0}]}});if(req.instructions.includes("作者协作助手"))return JSON.stringify({type:"answer",reply:"这是离线演示。正式模式可读取当前工程并提议修改。"});if(req.instructions.includes("叙事图谱增量"))return "{}";if(req.instructions.includes("语义一致性核验"))return "[]";if(req.instructions.includes("历史摘要"))return "示例历史摘要，需作者核对。";if(req.instructions.includes("提取本章"))return "[]";if(req.instructions.includes("审稿"))return "示例审稿：已完成。";if(req.instructions.includes("拟定"))return "她回到家，发现一盏灯。";return "她推开门，屋里的灯还亮着。";}};}
  if(!catalog.has(model))throw new Error("Choose a model from the current account catalog");
  return new ResponsesProvider(access,model,fetch,controller?.signal,text=>{if(stage==="write"&&!win.isDestroyed())win.webContents.send("novel:delta",text);},(u,tag)=>store.recordUsage(["benchmark","historical-extract","copilot","initialize","summary","historical-revision","graph-extract"].includes(stage)?undefined:store.getSetting("current-job"),tag??stage,model,u));
 }
@@ -98,6 +99,9 @@ if(instance)app.whenReady().then(()=>{
  handler("novel:historyRevision",async a=>{const old=store.chapter(a.number);if(!old||a.revision!==store.revision())throw Error("Stale historical chapter");const chapter={...old,title:requireString(a.title,500),body:requireString(a.body)};const cfg=projectConfig();let candidate:Candidate;
  if(a.extract===true){progress("historical-revision");candidate=await prepareCandidate(new BudgetProvider(provider(validateModel(a.model)),cfg.requestBudget??48000),chapter,store.revision(),compileContext(store.historicalContext(old.number),cfg.contextBudget,cfg.tokenBudget).text);}else{const prior=store.events().filter(e=>e.chapter===old.number);if(prior.some(e=>!chapter.body.includes(e.source.quote)))throw Error("Original event evidence changed; re-extract state");candidate={chapter,events:prior.map(e=>({...e,status:"draft"})),expectedRevision:store.revision()};}
  const impact=store.historicalImpact(candidate);return {candidate,impact};});
+ handler("novel:batchPrepare",async a=>{const old=store.chapter(a.number);if(!old||a.revision!==store.revision())throw Error("Stale chapter");const chapter={...old,title:requireString(a.title,500),body:requireString(a.body)};if(a.extract===true){progress("historical-revision");return prepareCandidate(new BudgetProvider(provider(validateModel(a.model)),projectConfig().requestBudget??48000),chapter,store.revision(),compileContext(store.historicalContext(old.number),projectConfig().contextBudget,projectConfig().tokenBudget).text);}return {chapter,expectedRevision:store.revision(),events:store.events().filter(e=>e.chapter===old.number).map(e=>({...e,status:"draft"}))};});
+ handler("novel:batchImpact",a=>{const r=store.batchImpact(a.candidates,a.revision,a.graph);return {chapters:r.chapters,affected:r.affected,review:r.review,issues:r.issues};});
+ handler("novel:batchCommit",a=>store.reviseBatch(a.candidates,a.revision,a.approved===true,a.graph));
  handler("novel:historyImpact",a=>store.historicalImpact(a));
  handler("novel:historyCommit",a=>{if(!a.candidate||!Array.isArray(a.candidate.events)||a.candidate.events.length>100)throw Error("Invalid candidate");return store.reviseCanon(a.candidate,a.approved===true);});
  handler("novel:historyAcknowledge",a=>{store.acknowledgeHistory(a.number,a.revision,a.approved===true);return true;});
@@ -259,6 +263,7 @@ if(instance)app.whenReady().then(()=>{
  const c={...await prepareCandidate(p,{...old.chapter,title,body:revised},old.expectedRevision,context),review,report:parseReview(review,revised)};
  store.saveDraft("current",c);return {candidate:c,review,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints())};
  });
+ handler("novel:semanticAudit",async a=>{const c=store.loadDraft("current");if(!c||c.expectedRevision!==store.revision())throw Error("Stale draft");const cfg=projectConfig(),records=assembleChapterRecords(store,requireString(a.query,2000),requireString(a.goal,10000),cfg);const compiled=compileContext(records,cfg.contextBudget,cfg.tokenBudget);const included=new Set(compiled.included);progress("semantic-audit");const report=await semanticAudit(new BudgetProvider(provider(validateModel(a.model)),cfg.requestBudget??48000),c,records.filter(r=>included.has(r.id)&&!r.id.startsWith("runtime-")&& !r.text.startsWith("未来规划")));const next={...c,semanticAudit:report};store.saveDraft("current",next);return {candidate:next,review:next.review,included:next.included,findings:auditCandidate(next,store.events(),cfg.minChars,cfg.maxChars,store.constraints())};});
  handler("novel:draftGraph",async a=>{
  const c=store.loadDraft("current");if(!c||c.expectedRevision!==store.revision())throw Error("Stale or missing draft");
  if(a.remove===true){const {graph,...without}=c;store.saveDraft("current",without);return {candidate:without,findings:auditCandidate(without,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints())};}
