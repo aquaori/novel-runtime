@@ -9,6 +9,7 @@ import {defaultKnowledge, knowledgeStatuses, knowledgeCategories, type Knowledge
 import type {Finding} from "../src/audit.js";
 import type {ProjectConfig} from "../src/project-config.js";
 import type {NarrativeEvent} from "../src/narrative.js";
+import type {PlanNode} from "../src/planner.js";
 import {sceneTypes, type Scene} from "../src/skills.js";
 import {diffLines} from "../src/diff.js";
 import {AuthorStudio, type StudioApi, type StudioPage, studioViews} from "./studio.js";
@@ -26,6 +27,7 @@ type Status = {
   project: string;
   projects: {id: string; title: string}[];
   volumes: Volume[];
+  plan:PlanNode[];
   working: WorkingCopy | null;
   entities: EntityLink[];
   constraints: Constraint[];
@@ -195,6 +197,7 @@ function App() {
   const [tabs,setTabs]=useState<number[]>([]);
   const [referenceView,setReferenceView]=useState<ReferenceView|null>(null);
   const [closedVolumes,setClosedVolumes]=useState<number[]>([]);
+  const [onlyReview,setOnlyReview]=useState(false);
   const [settingsSection,setSettingsSection]=useState<"account"|"skill"|"parameters"|"library"|"lab"|"appearance">("account");
   const [settingsConfig,setSettingsConfig]=useState<ProjectConfig|null>(null);
   const [appearance,setAppearance]=useState(()=>{try{const a=JSON.parse(localStorage.getItem("novel-runtime.appearance")||"null");return {font:a?.font==="sans"?"sans":"serif",size:[15,16,17,18,20,22].includes(a?.size)?Number(a.size):17,width:[620,720,780,860,960].includes(a?.width)?Number(a.width):780}}catch{return {font:"serif",size:17,width:780}}});
@@ -223,7 +226,7 @@ function App() {
   const [restoreName, setRestoreName] = useState("");
   const skipTarget = useRef<HTMLElement>(null);
   const workspaceTarget = useRef<HTMLElement>(null);
-  const [route, setRoute] = useState<{page: WorkspacePage; chapter?: number}>({page: "manuscript"});
+  const [route, setRoute] = useState<{page: WorkspacePage; chapter?: number;target?:string}>({page: "manuscript"});
   const [workspaceDirty, setWorkspaceDirty] = useState(false);
   const manuscriptActive = route.page === "manuscript";
   const studioView = studioViews.find((view) => view.id === route.page);
@@ -484,8 +487,8 @@ function App() {
   }
   const activeForeshadowing =
     status?.latestEvents.filter((e) => e.kind === "foreshadowing" && e.value !== "resolved") ?? [];
-  async function changeWorkspace(page: WorkspacePage, chapter?: number) {
-    if (route.page === page && (chapter === undefined || route.chapter === chapter)) {
+  async function changeWorkspace(page: WorkspacePage, chapter?: number,target?:string) {
+    if (route.page === page && (chapter === undefined || route.chapter === chapter)&&target===route.target) {
       setShelfOpen(false);
       setUtility(null);
       return true;
@@ -500,7 +503,7 @@ function App() {
     )
       return false;
     setWorkspaceDirty(false);
-    setRoute({page, chapter});
+    setRoute({page, chapter,target});
     setShelfOpen(false);
     setFocusMode(false);
     setUtility(null);
@@ -578,6 +581,8 @@ function App() {
     setRewrite({scope,chapter:{...activeChapter},selection:text||activeChapter.body,instruction:feedback});
   }
   const rewriteCurrent=!!rewrite&&rewrite.scope===scope&&rewrite.chapter.number===activeChapter.number&&rewrite.chapter.title===activeChapter.title&&rewrite.chapter.body===activeChapter.body;
+  async function pinReference(view:ReferenceView){if(busy)return;if(await changeWorkspace("manuscript")){setReferenceView(view);setFocusMode(false);}}
+  function openStudioTarget(page:"meta"|"plan",target:string){if(busy||!status)return;void run(async()=>{await saveWorking();await changeWorkspace(page,undefined,target);});}
   async function pinDocument(documentId:string){
     const currentScope=scope;
     await run(async()=>{
@@ -649,7 +654,7 @@ function App() {
   }
 
   const visibleChapters =
-    status?.chapters.filter(
+    status?.chapters.filter(c=>!onlyReview||status.historyReview.includes(c.number)).filter(
       (c) =>
         !chapterFilter ||
         c.title.toLowerCase().includes(chapterFilter.toLowerCase()) ||
@@ -668,7 +673,9 @@ function App() {
     {group:"最近访问",label:title||"当前草稿",detail:"本地草稿",icon:"pen",run:()=>void openDraft()},
     ...(status?.chapters??[]).map(c=>({group:"章节",label:c.title,detail:"第 "+c.number+" 章 · "+c.chars.toLocaleString()+" 字",icon:"page" as const,run:()=>void openChapter(c.number)})),
     ...(status?.documents??[]).map(d=>({group:"设定",label:d.title,detail:d.category,icon:"book" as const,run:()=>void run(async()=>{if(docDirty&&!(await confirmAction("放弃未保存的知识库输入？")))return;await saveWorking();await readKnowledge(d.id);await changeWorkspace("knowledge");})})),
-    ...(status?.entities??[]).map(entity=>({group:"人物",label:entity.id,detail:entity.aliases.join("、"),icon:"book" as const,run:()=>openWorkspace("meta")})),
+    ...(status?.entities??[]).map(entity=>({group:"人物",label:entity.id,detail:entity.aliases.join("、"),icon:"book" as const,run:()=>openStudioTarget("meta",entity.id)})),
+    ...(status?.plan??[]).map(node=>({group:"大纲",label:node.title,detail:node.goal,icon:"outline" as const,run:()=>openStudioTarget("plan",node.id)})),
+    {group:"动作",label:"关闭分屏参考",icon:"panel",run:()=>setReferenceView(null)},
     {group:"动作",label:"钉选当前章节参考",icon:"panel",run:()=>{if(selected)void pinChapter(selected.number);else setToast("请先打开正式章节")}},
     {group:"动作",label:"新建分卷",icon:"archive",run:()=>{if(status)setVolumeEdit({original:null,title:"",start:status.volumes.length?status.chapters.length+1:1})}},
     {group:"动作",label:"新建章节",icon:"plus",shortcut:"Ctrl + N",run:()=>void newChapter()},
@@ -947,7 +954,7 @@ function App() {
                 onChange={(e) => setChapterFilter(e.target.value)}
               />
             </label>
-            <div className="binderActions"><button className="primary" disabled={busy||!status} onClick={newMenu}><Icon name="plus" size={15}/>新建 <Icon name="down" size={12}/></button><button aria-label="分卷管理" title="分卷管理" onClick={()=>openWorkspace("meta")}><Icon name="archive" size={16}/></button></div>
+            <div className="binderActions"><button className="primary" disabled={busy||!status} onClick={newMenu}><Icon name="plus" size={15}/>新建 <Icon name="down" size={12}/></button><button aria-label="全部展开或折叠分卷" title="全部展开或折叠分卷" onClick={()=>setClosedVolumes(old=>old.length?[]:(status?.volumes??[]).map(v=>v.startChapter))}><Icon name="outline" size={16}/></button><button aria-label="仅显示待复核章节" title="仅显示待复核章节" aria-pressed={onlyReview} onClick={()=>setOnlyReview(v=>!v)}><Icon name="search" size={16}/></button><button aria-label="分卷管理" title="分卷管理" onClick={()=>openWorkspace("meta")}><Icon name="menu" size={16}/></button></div>
             <div className="binderBook"><Icon name="book" size={16}/><b>{bookTitle}</b><small>{totalChars.toLocaleString()} 字</small></div>
             <div className="binderLinks"><button aria-label="大纲规划" onClick={()=>openWorkspace("plan")}><Icon name="outline" size={15}/>章节大纲</button><button onClick={()=>openWorkspace("meta")}><Icon name="graph" size={15}/>人物与规则</button><button onClick={()=>openWorkspace("knowledge")}><Icon name="archive" size={15}/>世界设定</button></div>
             <div className="chapterList"><div className="binderSectionLabel">当前草稿</div>
@@ -983,6 +990,7 @@ function App() {
                   </button>}
                 </React.Fragment>
               ))}
+              {status?.volumes.filter(v=>v.startChapter>status.chapters.length).map(v=><button className="volumeLabel" key={v.startChapter} onContextMenu={ev=>volumeMenu(ev,v)} onClick={()=>setVolumeEdit({original:v.startChapter,title:v.title,start:v.startChapter})}><Icon name="archive" size={15}/>{v.title}<small>待写</small></button>)}
               {status && !visibleChapters.length && (
                 <p className="shelfEmpty">{chapterFilter ? "没有匹配的章节" : "提交的章节会出现在这里"}</p>
               )}
@@ -1870,13 +1878,15 @@ function App() {
           )}
           {studioView && (
             <AuthorStudio
-              key={[status?.project, status?.branch, route.page, route.chapter].join(":")}
+              key={[status?.project, status?.branch, route.page, route.chapter,route.target].join(":")}
               api={api}
               model={model}
               busy={busy}
               run={run}
               page={studioView.id}
               initialChapter={route.chapter}
+              initialTarget={route.target}
+              onPinReference={v=>void pinReference(v)}
               onDirtyChange={setWorkspaceDirty}
               onOpenChapter={(number, replacement) => void openChapter(number, replacement)}
               onChange={async () => {

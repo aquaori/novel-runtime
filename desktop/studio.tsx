@@ -11,7 +11,8 @@ import type {Constraint} from "../src/constraints.js";
 import type {Volume} from "../src/library.js";
 import {EventEditor} from "./event-editor.js";
 import {diffLines} from "../src/diff.js";
-import {ContextMenu,type MenuItem} from "./redesign.js";
+import {ContextMenu,type MenuItem,type ReferenceView} from "./redesign.js";
+import type {NarrativeEvent} from "../src/narrative.js";
 import {Dialog,DialogHeader,Icon, WorkspaceEmpty, type IconName, usePrompts} from "./ui.js";
 type StudioData = {
   revision: number;
@@ -31,9 +32,10 @@ type StudioData = {
     annotatedChapters: number;
   };
   summaries: (MemorySummary & {valid: boolean})[];
+  latestEvents:NarrativeEvent[];
   historyReview: number[];
   chapters: {number: number; title: string; chars: number}[];
-  documents: {id: string; title: string; status: string}[];
+  documents: {id: string; title: string; status: string;category?:string}[];
   entities: EntityLink[];
   constraints: Constraint[];
   volumes: Volume[];
@@ -129,9 +131,11 @@ function PlanPanel({
   run,
   reload,
   disabled,
-  useGoal,
+  useGoal,initialTarget,onPin,
 }: {
   data: StudioData;
+  initialTarget?:string;
+  onPin?:(v:ReferenceView)=>void;
   api: StudioApi;
   run: (fn: () => Promise<void>) => void;
   reload: () => Promise<void>;
@@ -140,7 +144,7 @@ function PlanPanel({
 }) {
   const {confirmAction, notify} = usePrompts();
   const [nodes, setNodes] = useState(data.plan),
-    [selected, setSelected] = useState(data.plan[0]?.id ?? ""),
+    [selected, setSelected] = useState(data.plan.find(n=>n.id===initialTarget)?.id??data.plan[0]?.id ?? ""),
     [impact, setImpact] = useState<ReturnType<typeof planImpact> | null>(null);
   const node = nodes.find((n) => n.id === selected),
     dirty = JSON.stringify(nodes) !== JSON.stringify(data.plan);
@@ -202,7 +206,7 @@ function PlanPanel({
     setNodes(offset < 0 ? reorderScene(nodes, node.id, target.id) : reorderScene(nodes, target.id, node.id));
     setImpact(null);
   }
-  function nodeMenu(ev:React.MouseEvent,n:PlanNode){ev.preventDefault();if(disabled)return;const siblings=nodes.filter(x=>x.parent===n.parent&&x.level==="scene"),at=siblings.findIndex(x=>x.id===n.id);const shift=(offset:number)=>{const target=siblings[at+offset];if(target){setNodes(offset<0?reorderScene(nodes,n.id,target.id):reorderScene(nodes,target.id,n.id));setImpact(null);}};setPlanMenu({x:ev.clientX,y:ev.clientY,items:[{label:"新增子节点",icon:"plus",disabled:n.level==="scene",run:()=>add(n)},{label:"以此目标开写",icon:"pen",disabled:!n.goal.trim(),run:()=>useGoal(n.goal)},{label:"上移场景",icon:"undo",separator:true,disabled:n.level!=="scene"||at<1,run:()=>shift(-1)},{label:"下移场景",icon:"redo",disabled:n.level!=="scene"||at===siblings.length-1,run:()=>shift(1)},...(["planned","completed","abandoned"] as const).map(status=>({label:"标为 "+({planned:"规划",completed:"完成",abandoned:"废弃"})[status],icon:"check" as const,disabled:n.status===status,run:()=>{setNodes(old=>old.map(x=>x.id===n.id?{...x,status}:x));setImpact(null);}})),{label:"删除节点…",icon:"trash",danger:true,separator:true,run:()=>{if(nodes.some(x=>x.parent===n.id||x.dependsOn.includes(n.id))){notify("请先移除子节点与依赖。");return;}setCheckpoint({nodes,selected});setNodes(old=>old.filter(x=>x.id!==n.id));if(selected===n.id)setSelected("");setImpact(null);}}]});}
+  function nodeMenu(ev:React.MouseEvent,n:PlanNode){ev.preventDefault();if(disabled)return;const siblings=nodes.filter(x=>x.parent===n.parent&&x.level==="scene"),at=siblings.findIndex(x=>x.id===n.id);const shift=(offset:number)=>{const target=siblings[at+offset];if(target){setNodes(offset<0?reorderScene(nodes,n.id,target.id):reorderScene(nodes,target.id,n.id));setImpact(null);}};setPlanMenu({x:ev.clientX,y:ev.clientY,items:[{label:"新增子节点",icon:"plus",disabled:n.level==="scene",run:()=>add(n)},{label:"以此目标开写",icon:"pen",disabled:!n.goal.trim(),run:()=>useGoal(n.goal)},{label:"在写作台分屏钉选",icon:"panel",disabled:!onPin,run:()=>onPin?.({title:n.title,detail:"大纲 · "+labels[n.level]+" · "+n.start+"–"+n.end+"章",body:n.goal})},{label:"上移场景",icon:"undo",separator:true,disabled:n.level!=="scene"||at<1,run:()=>shift(-1)},{label:"下移场景",icon:"redo",disabled:n.level!=="scene"||at===siblings.length-1,run:()=>shift(1)},...(["planned","completed","abandoned"] as const).map(status=>({label:"标为 "+({planned:"规划",completed:"完成",abandoned:"废弃"})[status],icon:"check" as const,disabled:n.status===status,run:()=>{setNodes(old=>old.map(x=>x.id===n.id?{...x,status}:x));setImpact(null);}})),{label:"删除节点…",icon:"trash",danger:true,separator:true,run:()=>{if(nodes.some(x=>x.parent===n.id||x.dependsOn.includes(n.id))){notify("请先移除子节点与依赖。");return;}setCheckpoint({nodes,selected});setNodes(old=>old.filter(x=>x.id!==n.id));if(selected===n.id)setSelected("");setImpact(null);}}]});}
   const walk = (parent: string | null, depth = 0): React.ReactNode =>
     nodes
       .filter((n) => n.parent === parent)
@@ -337,7 +341,7 @@ function PlanPanel({
               <button disabled={disabled} onClick={remove}>
                 删除节点
               </button>
-              <button disabled={disabled || !node.goal.trim()} onClick={() => useGoal(node.goal)}>
+              <button disabled={disabled||!onPin} onClick={()=>onPin?.({title:node.title,detail:"大纲 · "+labels[node.level]+" · "+node.start+"–"+node.end+"章",body:node.goal})}><Icon name="panel" size={15}/>钉选到写作台</button><button disabled={disabled || !node.goal.trim()} onClick={() => useGoal(node.goal)}>
                 用于创作目标
               </button>
             </div>
@@ -1204,8 +1208,10 @@ function MetaPanel({
   api,
   run,
   reload,
-  disabled,
+  disabled,initialTarget,onPin,
 }: {
+  initialTarget?:string;
+  onPin?:(v:ReferenceView)=>void;
   data: StudioData;
   api: StudioApi;
   run: (fn: () => Promise<void>) => void;
@@ -1221,8 +1227,14 @@ function MetaPanel({
       JSON.stringify([data.entities, data.constraints, data.volumes]),
   );
   const [entityMenu,setEntityMenu]=useState<{x:number;y:number;items:MenuItem[]}|null>(null);
-  const [entityIndex, setEntityIndex] = useState(0),
+  const [entityIndex, setEntityIndex] = useState(Math.max(0,data.entities.findIndex(e=>e.id===initialTarget))),
     entity = entities[entityIndex];
+  const [dossierDoc,setDossierDoc]=useState<{title:string;body:string;status:string}|null>(null);
+  const docId=entity?data.documents.find(d=>d.category==="character"&&[entity.id,...entity.aliases].includes(d.title))?.id:undefined;
+  useEffect(()=>{let active=true;setDossierDoc(null);if(docId)void api.readDocument(docId).then(d=>{if(active)setDossierDoc(d)}).catch(()=>{});return()=>{active=false};},[api,docId]);
+  const currentEvents=(data.latestEvents??[]).filter(e=>e.entityId===entity?.id);
+  function pinEntity(e:EntityLink){run(async()=>{const match=data.documents.find(d=>d.category==="character"&&[e.id,...e.aliases].includes(d.title));const doc=match?await api.readDocument(match.id):null;const state=(data.latestEvents??[]).filter(x=>x.entityId===e.id).map(x=>x.field+"："+x.value+"（第"+x.chapter+"章）");onPin?.({title:e.id,detail:"人物与实体 · 只读档案",body:[doc?.body,"别名："+e.aliases.join("、"),"关联："+e.related.join("、"),...state].filter(Boolean).join("\n\n")});});}
+  const [allRules,setAllRules]=useState(false);
   const updateEntity = (change: Partial<EntityLink>) =>
     setEntities((old) => old.map((x, i) => (i === entityIndex ? {...x, ...change} : x)));
   const updateRule = (i: number, change: Partial<Constraint>) =>
@@ -1265,7 +1277,7 @@ function MetaPanel({
           <button
             className={"planNode " + (i === entityIndex ? "active" : "")}
             key={i}
-            onContextMenu={ev=>{ev.preventDefault();if(disabled)return;setEntityMenu({x:ev.clientX,y:ev.clientY,items:[{label:"打开实体档案",icon:"book",run:()=>setEntityIndex(i)},{label:"复制引用 @"+e.id,icon:"quote",run:()=>void navigator.clipboard.writeText("@"+e.id).catch(()=>{})},{label:"删除条目（待保存）",icon:"trash",danger:true,separator:true,run:()=>{setEntities(old=>old.filter((_,j)=>j!==i).map(x=>({...x,related:x.related.filter(r=>r!==e.id)})));setEntityIndex(0);}}]});}}
+            onContextMenu={ev=>{ev.preventDefault();if(disabled)return;setEntityMenu({x:ev.clientX,y:ev.clientY,items:[{label:"打开实体档案",icon:"book",run:()=>setEntityIndex(i)},{label:"在写作台分屏钉选",icon:"panel",disabled:!onPin,run:()=>pinEntity(e)},{label:"复制引用 @"+e.id,icon:"quote",run:()=>void navigator.clipboard.writeText("@"+e.id).catch(()=>{})},{label:"删除条目（待保存）",icon:"trash",danger:true,separator:true,run:()=>{setEntities(old=>old.filter((_,j)=>j!==i).map(x=>({...x,related:x.related.filter(r=>r!==e.id)})));setEntityIndex(0);}}]});}}
             onClick={() => setEntityIndex(i)}
           >
             <b>{e.id || "新实体"}</b>
@@ -1287,7 +1299,7 @@ function MetaPanel({
         <div className="dossierColumns">
         {entity && (
           <section className="studioCard">
-            <h3>实体档案</h3>
+            <div className="panelHeading"><h3>实体档案</h3><button disabled={disabled||!onPin} onClick={()=>pinEntity(entity)}><Icon name="panel" size={15}/>钉选到写作台</button></div>{dossierDoc&&<div className="entityDocument"><h4>基础设定 · {dossierDoc.status}</h4><div className="referenceText">{dossierDoc.body}</div></div>}
             <Field label="唯一名称">
               <input
                 value={entity.id}
@@ -1374,9 +1386,10 @@ function MetaPanel({
         {entities.length > 35 && <small>图仅显示前35项，完整数据见列表。</small>}
 </section>
         </div>
-        <h3>世界规则</h3>
+        {entity&&<section className="studioCard"><h3>最新史实状态</h3>{currentEvents.length?<div className="entityStates">{currentEvents.map(e=><article key={e.id}><b>{e.field} · {e.value}</b><small>第 {e.chapter} 章 · {e.kind??"state"}</small><p>{e.source.quote}</p></article>)}</div>:<p className="muted">该实体尚无已入库的状态记录。</p>}</section>}
+        <div className="panelHeading"><h3>{entity&&!allRules?"人物状态约束":"世界规则"}</h3>{entity&&<button aria-pressed={allRules} onClick={()=>setAllRules(v=>!v)}>{allRules?"仅当前人物":"查看全部规则"}</button>}</div>
         {constraints.map((r, i) => (
-          <section className="studioCard" key={i}>
+          <section className="studioCard" key={i} hidden={!!entity&&!allRules&&r.entity!==entity.id}>
             <div className="fields2">
               <Field label="规则 ID">
                 <input value={r.id} onChange={(e) => updateRule(i, {id: e.target.value})} />
@@ -2028,7 +2041,7 @@ export function AuthorStudio({
   initialChapter,
   onDirtyChange,
   assistant,
-  onOpenChapter,
+  onOpenChapter,initialTarget,onPinReference,
 }: {
   api: StudioApi;
   model: string;
@@ -2038,6 +2051,8 @@ export function AuthorStudio({
   onGoal: (s: string) => void;
   page: StudioPage | "assistant";
   initialChapter?: number;
+  initialTarget?:string;
+  onPinReference?:(v:ReferenceView)=>void;
   onDirtyChange?: (dirty: boolean) => void;
   assistant?: AssistantControls;
   onOpenChapter?: (number: number, replacement?: Chapter) => void;
@@ -2088,13 +2103,13 @@ export function AuthorStudio({
     const panelProps = {data, ...shared};
     switch (page) {
       case "plan":
-        panel = <PlanPanel {...panelProps} useGoal={onGoal} />;
+        panel = <PlanPanel {...panelProps} useGoal={onGoal} initialTarget={initialTarget} onPin={onPinReference}/>;
         break;
       case "timeline":
         panel = <TimelinePanel {...panelProps} model={model} />;
         break;
       case "meta":
-        panel = <MetaPanel {...panelProps} />;
+        panel = <MetaPanel {...panelProps} initialTarget={initialTarget} onPin={onPinReference}/>;
         break;
       case "memory":
         panel = <MemoryPanel {...panelProps} model={model} />;

@@ -27,3 +27,5 @@ Source: user-supplied Figma export 2026-11-29, 31 screen frames and one design f
 
 ### Integration after the fourth increment
 - Consolidated the 608px Inspector into one scroll surface; Copilot stays 370px at the design resolution. Wired original-text location and draft evidence seeding, proposal diff review, full-height grouped navigation, and a standalone portable artifact. CI captures named real Electron screenshots at the handoff canvas size. The frame screenshots are actual runtime states, not the exported mockup images.
+
+- Added direct command targets for entity IDs and outline nodes, read-only pinned outline and entity references, actual character document and committed state dossier, chapter review filtering and volume expand/collapse. The author-facing data remains sourced from the actual project; no Figma example novel is written into production.

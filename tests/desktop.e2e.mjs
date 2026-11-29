@@ -78,6 +78,14 @@ test(
             await page.getByText("Demo · 无网络", { exact: true }).waitFor();
             await visualSize(app);
             await shot(page,"01-write-copilot");
+            await page.keyboard.press("Control+k");
+            await page.getByRole("dialog",{name:"全局命令面板"}).waitFor();
+            await shot(page,"15-command-palette");
+            await page.keyboard.press("Escape");
+            await page.locator(".binderActions .primary").click();
+            await page.getByRole("menu",{name:"新建"}).waitFor();
+            await shot(page,"24-quick-create");
+            await page.keyboard.press("Escape");
             await page
                 .getByRole("region", { name: "AI 助手", exact: true })
                 .getByRole("log", { name: "写作对话" })
@@ -305,6 +313,7 @@ test(
             await event.getByLabel("新状态", { exact: true }).fill("家");
             await event.getByLabel("原文证据", { exact: true }).fill("推开门");
             await event.getByRole("button", { name: "校验并保存" }).click();
+            await shot(page,"22-inspector-review");
             await page.getByRole("button", { name: "保存章节" }).click();
             await acceptPrompt(page, "审核并保存为正式章节", "确认入库");
             await page
@@ -328,6 +337,7 @@ test(
                     exact: true,
                 })
                 .waitFor();
+            await shot(page,"08-world-document");
             await page
                 .getByRole("button", { name: "稿件", exact: true })
                 .click();
@@ -403,6 +413,12 @@ test(
             await acceptPrompt(page);
             await studio.getByRole("button", { name: /开门/ }).waitFor();
             await shot(page,"09-timeline");
+            await studio.getByRole("button",{name:"人物与实体",exact:true}).click();
+            await studio.getByRole("button",{name:"新增实体",exact:true}).waitFor();
+            await shot(page,"06-entity-workspace");
+            await studio.getByRole("button",{name:"长程记忆",exact:true}).click();
+            await page.locator(".studioBody[data-page=memory] .studioSplit").waitFor();
+            await shot(page,"10-memory");
             await page
                 .getByRole("button", {
                     name: "返回稿件",
@@ -422,6 +438,7 @@ test(
             await page
                 .getByRole("textbox", { name: "章节正文", exact: true })
                 .fill("她推开门，灯还亮着，屋里很安静。");
+            await shot(page,"04-canon-pending");
             await page
                 .getByRole("button", { name: "保存章节", exact: true })
                 .click();
@@ -432,6 +449,7 @@ test(
             await page
                 .getByRole("heading", { name: "版本记录", exact: true })
                 .waitFor();
+            await shot(page,"11-version-history");
             await page
                 .getByRole("button", { name: "在稿件中打开", exact: true })
                 .click();
