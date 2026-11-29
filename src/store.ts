@@ -59,6 +59,53 @@ export class NovelStore {
     }
   }
   close(){this.db.close();}
+  // Logical branch archive: fixed schema, no SQL or credentials from the file.
+  archiveRows(){
+    const tables={chapters:"number",documents:"id",events:"chapter,rowid",drafts:"id",jobs:"id",draft_versions:"id",model_usage:"id",plan_versions:"id",canon_versions:"id",copilot_messages:"id",proposals:"id"} as const;
+    const rows:Record<string,unknown[]>={};for(const [table,order] of Object.entries(tables))rows[table]=this.db.prepare("SELECT * FROM "+table+" ORDER BY "+order).all();
+    const keys=["project-config","entities","constraints","volumes","outline-v1","story-graph","memory-v1","history-review","working-copy","current-job","skill-modules","copilot-trace","copilot-writing-task","forked-at"];
+    rows.settings=keys.flatMap(key=>{const value=this.getSetting(key);return value===undefined?[]:[{key,value}];});
+    return {format:"novel-runtime/archive-v1",revision:this.revision(),rows};
+  }
+  restoreArchive(raw:unknown){
+    if(!raw||typeof raw!=="object"||Array.isArray(raw))throw Error("Invalid archive");
+    const a=raw as {format?:unknown;revision?:unknown;rows?:Record<string,unknown>};
+    if(a.format!=="novel-runtime/archive-v1"||typeof a.revision!=="number"||!Number.isSafeInteger(a.revision)||a.revision<0||!a.rows||typeof a.rows!=="object")throw Error("Invalid archive header");
+    const columns={chapters:["number","title","body","digest"],documents:["id","title","body","required","status","category","effective_chapter"],events:["id","chapter","payload"],drafts:["id","payload"],jobs:["id","input","status","stages"],draft_versions:["id","chapter","payload","created"],model_usage:["id","job","stage","model","input","output","total","at"],plan_versions:["id","payload","created"],canon_versions:["id","chapter","payload","created"],copilot_messages:["id","role","content","created"],proposals:["id","payload","status"],settings:["key","value"]};
+    const keys=new Set(["project-config","entities","constraints","volumes","outline-v1","story-graph","memory-v1","history-review","working-copy","current-job","skill-modules","copilot-trace","copilot-writing-task","forked-at"]);
+    if(Object.keys(a.rows).some(k=>!Object.hasOwn(columns,k)))throw Error("Unknown archive table");
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      if(this.revision()!==0||this.chapterCount()||this.documents().length||this.db.prepare("SELECT id FROM jobs LIMIT 1").get()||this.db.prepare("SELECT id FROM drafts LIMIT 1").get())throw Error("Restore requires empty branch");
+      for(const [table,fields] of Object.entries(columns)){
+        const rows=a.rows[table];if(!Array.isArray(rows)||rows.length>1000000)throw Error("Invalid archive table "+table);
+        const insert=this.db.prepare("INSERT INTO "+table+"("+fields.join(",")+") VALUES("+fields.map(()=>"?").join(",")+")");
+        for(const item of rows){
+          if(!item||typeof item!=="object"||Array.isArray(item)||Object.keys(item).length!==fields.length||fields.some(k=>!Object.hasOwn(item,k)))throw Error("Invalid archive row "+table);
+          const r=item as Record<string,unknown>;
+          if(table==="settings"&&!keys.has(String(r.key)))throw Error("Forbidden archive setting");
+          const vals=fields.map(k=>{const v=r[k];if(v===null&&table==="model_usage"&&k==="job")return null;if(typeof v==="string"&&v.length<=30000000)return v;if(typeof v==="number"&&Number.isSafeInteger(v))return v;throw Error("Invalid archive field "+k);});
+          for(const k of ["payload","input","stages"])if(fields.includes(k))JSON.parse(String(r[k]));
+          insert.run(...vals);
+        }
+      }
+      const chapters=this.chapters();
+      for(const [i,c] of chapters.entries())if(c.number!==i+1||!c.title.trim()||c.title.length>500||!c.body.trim()||c.body.length>1000000)throw Error("Invalid archive chapter");
+      const events=this.events();
+      for(const e of events)if(e.status!=="canonical"||e.source.chapterId!==String(e.chapter)||!chapters[e.chapter-1]?.body.includes(e.source.quote))throw Error("Invalid archive evidence");
+      projectNarrative(events);
+      this.constraints();this.entities();this.volumes();this.plan();this.summaries();
+      if(auditStoryGraph(this.storyGraph(),n=>chapters[n-1]?.body,chapters.length).some(i=>i.severity==="error"))throw Error("Invalid archive story graph");
+      const current=this.getSetting("current-job");if(current&&!this.job(current))throw Error("Missing archived job");
+      const w=this.workingCopy();if(w&&(w.number!==chapters.length+1||typeof w.body!=="string"||typeof w.title!=="string"))throw Error("Invalid archived working copy");
+      const d=this.loadDraft("current");if(d&&(d.chapter.number!==chapters.length+1||!Array.isArray(d.events)||typeof d.chapter.body!=="string"))throw Error("Invalid archived draft");
+      for(const doc of this.documents()){if(!doc.id||/^(chapter:|state:|runtime-|chunk:)/.test(doc.id)||!doc.body.trim())throw Error("Invalid archive document");this.index(doc.id,doc.title+"\n"+doc.body);}
+      for(const c of chapters)this.index("chapter:"+c.number,c.title+"\n"+c.body);
+      for(const e of events)this.projectEvent(e);
+      this.db.prepare("UPDATE meta SET revision=? WHERE id=1").run(a.revision);
+      this.db.exec("COMMIT");
+    }catch(e){this.db.exec("ROLLBACK");throw e;}
+  }
   chapterList(){return this.db.prepare("SELECT number,title,length(body) AS chars FROM chapters ORDER BY number").all().map(r=>({number:Number(r.number),title:String(r.title),chars:Number(r.chars)}));}
   chapter(number:number):Chapter|undefined{const r=this.db.prepare("SELECT number,title,body FROM chapters WHERE number=?").get(number);return r?{number:Number(r.number),title:String(r.title),body:String(r.body)}:undefined;}
   private documentMeta(r:Record<string,unknown>):KnowledgeMeta{return parseKnowledgeMeta({status:r.status,category:r.category,effectiveChapter:Number(r.effective_chapter)});}

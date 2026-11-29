@@ -293,13 +293,14 @@ if(instance)app.whenReady().then(()=>{
   if(!store.job(id))store.beginJob(id,{model:"manual"});store.setSetting("current-job",id);store.saveDraft("current",c);store.setJobStatus(id,"awaiting_approval");
   return {candidate:c,review:c.review,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints())};
  });
+ handler("novel:archive",async()=>{const r=await dialog.showSaveDialog(win,{defaultPath:"novel-archive.json",filters:[{name:"Novel Runtime archive",extensions:["json"]}]});if(r.canceled||!r.filePath)return false;const content=JSON.stringify(store.archiveRows());if(Buffer.byteLength(content)>100000000)throw Error("Archive exceeds 100 MB");const tmp=r.filePath+".tmp-"+randomUUID();try{writeFileSync(tmp,content,{encoding:"utf8",flag:"wx",mode:0o600});renameSync(tmp,r.filePath);}finally{rmSync(tmp,{force:true});}return true;});
  handler("novel:backup",async()=>{const r=await dialog.showSaveDialog(win,{defaultPath:"novel-project.json",filters:[{name:"Novel Runtime project",extensions:["json"]}]});if(r.canceled||!r.filePath)return false;writeFileSync(r.filePath,JSON.stringify(exportProject(store),null,2),"utf8");return true;});
  handler("novel:restore",async a=>{
   const name=requireString(a.name,40),path=branchPath(name);if(existsSync(path))throw Error("Branch already exists");
   const r=await dialog.showOpenDialog(win,{properties:["openFile"],filters:[{name:"Novel Runtime project",extensions:["json"]}]});if(r.canceled||!r.filePaths[0])return false;
   const file=r.filePaths[0];if(statSync(file).size>100000000)throw Error("Backup exceeds 100 MB");
   let target:NovelStore|undefined;
-  try{target=new NovelStore(path);restoreProject(target,JSON.parse(readFileSync(file,"utf8")));target.close();target=undefined;}catch(e){target?.close();rmSync(path,{force:true});throw e;}
+  try{target=new NovelStore(path);const raw=JSON.parse(readFileSync(file,"utf8"));if(raw?.format==="novel-runtime/archive-v1")target.restoreArchive(raw);else restoreProject(target,raw);target.close();target=undefined;}catch(e){target?.close();rmSync(path,{force:true});throw e;}
   openBranch(name);return true;
  });
  handler("novel:export",async()=>{const r=await dialog.showSaveDialog(win,{defaultPath:"novel.md",filters:[{name:"Markdown",extensions:["md"]}]});if(r.canceled||!r.filePath)return false;writeFileSync(r.filePath,store.chapters().map(c=>"# "+c.title+"\n\n"+c.body).join("\n\n"),"utf8");return true;});
