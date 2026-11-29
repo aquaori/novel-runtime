@@ -1,6 +1,6 @@
 {
   "name": "novel-runtime",
-  "version": "1.0.0-rc.3",
+  "version": "1.0.0-rc.4",
   "private": true,
   "type": "module",
   "engines": {
@@ -15,10 +15,11 @@
     "benchmark": "tsx --test tests/benchmark.test.ts",
     "start:demo": "npm run build && electron . --demo",
     "test:e2e": "node --test tests/desktop.e2e.mjs",
-    "package:win": "npm run build && electron-builder --win portable --x64 --publish never",
+    "package:win": "npm run build && electron-builder --win nsis portable --x64 --publish never",
     "install:electron": "install-electron",
     "benchmark:pack": "node scripts/benchmark-pack.mjs",
-    "lab:source": "node scripts/lab-source.mjs"
+    "lab:source": "node scripts/lab-source.mjs",
+    "update:key": "node scripts/setup-update-key.mjs"
   },
   "dependencies": {
     "@langchain/langgraph": "^0.2.74",
@@ -30,7 +31,8 @@
     "@tiptap/react": "3.30.3",
     "@tiptap/pm": "3.30.3",
     "@tiptap/starter-kit": "3.30.3",
-    "@tiptap/markdown": "3.30.3"
+    "@tiptap/markdown": "3.30.3",
+    "electron-updater": "6.8.12"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
@@ -56,12 +58,31 @@
     ],
     "win": {
       "target": [
+        "nsis",
         "portable"
       ],
       "signAndEditExecutable": false
     },
     "asar": true,
-    "npmRebuild": false
+    "npmRebuild": false,
+    "nsis": {
+      "artifactName": "Novel-Runtime-Setup-${version}.${ext}",
+      "oneClick": true,
+      "perMachine": false,
+      "allowElevation": false,
+      "differentialPackage": true
+    },
+    "portable": {
+      "artifactName": "Novel-Runtime-Portable-${version}.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://github.com/aquaori/novel-runtime/releases/download/",
+        "channel": "latest"
+      }
+    ],
+    "detectUpdateChannel": false
   },
   "description": "Local-first Chinese long-form fiction harness",
   "author": "Novel Runtime contributors"

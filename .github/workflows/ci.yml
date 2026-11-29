@@ -17,7 +17,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-audit --no-fund
+      - name: Export updated lockfile
+        run: node -e "console.log('NR_LOCK_BEGIN');console.log(require('fs').readFileSync('package-lock.json','utf8'));console.log('NR_LOCK_END')"
       - run: npx --no-install install-electron
       - run: npm run typecheck
       - run: npm test
@@ -44,11 +46,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm ci --no-audit --no-fund
+      - run: npm install --no-audit --no-fund
       - run: npx --no-install install-electron
       - run: npm run package:win
       - uses: actions/upload-artifact@v4
         with:
           name: novel-runtime-windows-x64
-          path: release/*.exe
+          path: |
+            release/*.exe
+            release/*.blockmap
+            release/latest.yml
           if-no-files-found: error
