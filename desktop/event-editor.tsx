@@ -7,12 +7,13 @@ type EventEditorProps = {
   chapter: number;
   body: string;
   busy: boolean;
+  initial?: {quote:string;kind:NarrativeEvent["kind"]}|null;
   onSave: (events: NarrativeEvent[]) => void;
   onClose: () => void;
 };
 
-export function EventEditor({events, chapter, body, busy, onSave, onClose}: EventEditorProps) {
-  const [list, setList] = useState(events);
+export function EventEditor({events, chapter, body, busy, initial, onSave, onClose}: EventEditorProps) {
+  const [list, setList] = useState<NarrativeEvent[]>(()=>initial&&events.length<100?[...events,{id:crypto.randomUUID(),chapter,entityId:"",kind:initial.kind??"state",field:"",value:"",source:{chapterId:String(chapter),quote:initial.quote},status:"draft"}]:events);
   const matchesSource = (event: NarrativeEvent) => !!event.source.quote.trim() && body.includes(event.source.quote);
   const valid = list.every(
     (event) => event.entityId.trim() && event.field.trim() && !event.field.includes(":") && matchesSource(event),

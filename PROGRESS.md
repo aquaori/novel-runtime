@@ -28,3 +28,14 @@ NSIS + portable builds, signed manifest verification, channels, background downl
 - Application confirmations use the shared dialog, including chapter import and Lab Runner approval. Windows caption controls receive the modal shade and disabled state through the main process.
 - Verified build, typecheck, 89 unit tests, and Chromium renderer smoke tests with a mocked bridge at 1280 and 420 pixels. Smoke checks covered same-row toolbar geometry, inline editing, direct manual and AI saves, width persistence, outline cancellation, version navigation, and modal state. The native Electron suite was blocked at process launch in this environment. Real model and native Windows control behavior remain to be verified.
 - Fixed a startup race where the assistant mounted while model discovery held the task lock. Assistant and studio snapshots now use authenticated synchronous reads. Verified both snapshots during an active Lab task using a mocked Electron bridge and real SQLite, including rejection of an untrusted frame and a concurrent write. Build, typecheck, and 89 unit tests passed. Native Electron E2E still stopped at process launch.
+
+
+## Figma UI redesign branch
+
+First incremental implementation. See `docs/FIGMA_UI_HANDOFF.md` for verified source coverage, unresolved screens, and validation blockers. Remote edits only; CI required before acceptance.
+
+- Figma UI redesign second increment: grouped Story Bible and history navigation; source-aware split reading; local rewrite review; in-chat proposal cards, Inspector evidence table, actual character and memory details, and three-stage atomic revision with validated payload. CI installs Noto CJK for Chinese screenshots. See docs/FIGMA_UI_HANDOFF.md for remaining design gaps.
+
+- UI redesign continuation: full-height six-section settings, safe chapter/branch/project archive workflows, seven context-menu surfaces, unified Inspector and proposal review, named Electron visual screenshots and portable-only CI artifact on `feat/figma-ui-redesign`. Main/release untouched. See `docs/FIGMA_UI_HANDOFF.md` for design mapping and limitations.
+
+- Figma UI handoff: consolidated workspace layouts, real references, pinyin/initial command matching, named Electron screenshots, portable-only CI artifact. See docs/FIGMA_UI_HANDOFF.md for implementation and verification scope.

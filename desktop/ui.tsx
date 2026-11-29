@@ -67,6 +67,7 @@ const paths = {
   focus: "M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5",
   panel: "M3 5h18v14H3zm12 0v14",
   check: "m5 12 4 4L19 6",
+  alert: "M12 3 2 20h20L12 3zm0 6v5m0 3h.01",
   chevron: "m9 6 6 6-6 6",
   down: "m6 9 6 6 6-6",
   branch:
@@ -82,6 +83,9 @@ const paths = {
   sun: "M12 4V2m0 20v-2M4.93 4.93 3.5 3.5m17 17-1.43-1.43M4 12H2m20 0h-2M4.93 19.07 3.5 20.5m17-17-1.43 1.43M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z",
   moon: "M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z",
   sidebar: "M3 5h18v14H3zm6 0v14",
+  trash:"M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 10v7m4-7v7",
+  open:"M13 5h6v6M19 5l-9 9M11 5H5v14h14v-6",
+  download:"M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4",
 } as const;
 
 export type IconName = keyof typeof paths;

@@ -6,6 +6,7 @@ import {validBranchName} from "../src/branch-name.js";
 import {fileURLToPath} from "node:url";
 import {existsSync,mkdirSync,readFileSync,writeFileSync,renameSync,rmSync,readdirSync,statSync} from "node:fs";
 import {randomUUID} from "node:crypto";
+import {DatabaseSync} from "node:sqlite";
 import {defaultConfig,parseProjectConfig} from "../src/project-config.js";
 import type {NarrativeEvent} from "../src/narrative.js";
 import {NovelStore,type Candidate} from "../src/store.js";
@@ -82,6 +83,7 @@ async function semantic(query:string){const cfg=projectConfig();if(!cfg.embeddin
 function projectConfig(){const s=store.getSetting("project-config");return s?parseProjectConfig(JSON.parse(s)):defaultConfig;}
 function branchPath(name:string){if(!validBranchName(name)||name.toLowerCase()==="main"&&name!=="main")throw new Error("Invalid branch name");return name==="main"?join(projectRoot,"novel.sqlite"):join(projectRoot,"branches",name+".sqlite");}
 function branchList(){return ["main",...readdirSync(join(projectRoot,"branches")).filter(n=>n.endsWith(".sqlite")).map(n=>n.slice(0,-7))];}
+function branchInfo(){return branchList().map(name=>{let db:DatabaseSync|undefined;try{db=new DatabaseSync(branchPath(name),{readOnly:true});const get=(key:string)=>db!.prepare("SELECT value FROM settings WHERE key=?").get(key)?.value;const n=get("forked-at");const parent=get("forked-from");const through=typeof n==="string"&&/^\d+$/.test(n)?Number(n):null;return {name,parent:typeof parent==="string"&&validBranchName(parent)?parent:null,through,chapters:Number(db.prepare("SELECT COUNT(*) AS n FROM chapters").get()?.n??0)};}catch{return {name,parent:null,through:null,chapters:null};}finally{db?.close();}});}
 function openBranch(name:string){const next=new NovelStore(branchPath(name));store?.close();store=next;branch=name;const saved=store.getSetting("skill-modules");modules=saved?JSON.parse(saved):baseline;}
 function openProject(id:string){const target=library.path(id);mkdirSync(join(target,"branches"),{recursive:true,mode:0o700});const previous=projectRoot;projectRoot=target;try{openBranch("main");project=id;}catch(e){projectRoot=previous;throw e;}}
 function projects(){return library.ids().map(id=>{const file=join(library.path(id),"title.txt");return {id,title:id==="legacy"?"原始项目":existsSync(file)?readFileSync(file,"utf8"):id};});}
@@ -179,12 +181,12 @@ if(instance)app.whenReady().then(async()=>{
    revision:store.revision(),messages:store.copilotMessages(),
    copilotTrace:JSON.parse(store.getSetting("copilot-trace")??"[]"),
    writingTask:JSON.parse(store.getSetting("copilot-writing-task")??"null"),
-   proposals:store.pendingProposals(),documents:store.documentList()
+   proposals:store.pendingProposals(),documents:store.documentList(),chapters:store.chapterList(),entities:store.entities()
   };
  }
  snapshotHandler("novel:assistantStatus",assistantStatus);
  snapshotHandler("novel:studioStatus",()=>{
- const graph=store.storyGraph();return {...assistantStatus(),plan:store.plan(),planVersions:store.planVersions(),graph,graphIssues:auditStoryGraph(graph,n=>store.chapter(n)?.body,store.chapterCount()),analytics:narrativeAnalytics(graph,store.chapterList()),summaries:store.summaryStatus(),historyReview:store.pendingHistoryReview(),chapters:store.chapterList(),entities:store.entities(),constraints:store.constraints(),volumes:store.volumes()};
+ const graph=store.storyGraph();return {...assistantStatus(),plan:store.plan(),planVersions:store.planVersions(),graph,graphIssues:auditStoryGraph(graph,n=>store.chapter(n)?.body,store.chapterCount()),analytics:narrativeAnalytics(graph,store.chapterList()),summaries:store.summaryStatus(),latestEvents:store.latestEvents(),historyReview:store.pendingHistoryReview(),chapters:store.chapterList(),entities:store.entities(),constraints:store.constraints(),volumes:store.volumes()};
  });
  handler("novel:planImpact",a=>{if(a.revision!==store.revision())throw Error("Stale outline");return planImpact(store.plan(),parsePlan(a.nodes),store.chapterCount());});
  handler("novel:planSave",a=>store.setPlan(a.nodes,a.revision,a.approved===true));
@@ -209,7 +211,7 @@ if(instance)app.whenReady().then(async()=>{
  handler("novel:taskTrace",()=>{const id=store.getSetting("current-job"),job=id?store.job(id):undefined;if(!job)return null;const input=job.input as TaskInput;return {id:job.id,status:job.status,profile:input.profile??"standard",stages:Object.entries(job.stages).map(([name,value])=>({name,value}))};});
  handler("novel:status",()=>{
  const jobId=store.getSetting("current-job"),job=jobId?store.job(jobId):undefined;
- return {project,historyReview:store.pendingHistoryReview(),projects:projects(),embedding:projectConfig().embeddingModel?store.embeddingStats(projectConfig().embeddingModel!):null,volumes:store.volumes(),working:store.workingCopy()??null,entities:store.entities(),constraints:store.constraints(),latestEvents:store.latestEvents(),usage:store.usage(jobId),findings:store.loadDraft("current")?auditCandidate(store.loadDraft("current")!,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints()):[],chapters:store.chapterList(),documents:store.documentList(),revision:store.revision(),account:demo?"Demo · 无网络":session?.email??(session?"Connected":null),branch,branches:branchList(),config:projectConfig(),demo,accounts:vault.profiles.map(p=>({id:p.registration.clientId,label:(p.registration.email??"ChatGPT")+" · "+p.registration.clientId.slice(-6),connected:!!p.session})),activeAccount:vault.activeId??null,draft:store.loadDraft("current")??null,job:job?{id:job.id,status:job.status,stages:Object.keys(job.stages),model:(job.input as TaskInput).model,recoverable:["failed","running","pending"].includes(job.status)&&!!(job.stages.write as {chapter?:{body?:string}}|undefined)?.chapter?.body,review:(job.stages.review as {review?:string}|undefined)?.review,included:(job.stages.context as {included?:string[]}|undefined)?.included}:null,skill:modules.map(m=>m.id)};
+ return {project,historyReview:store.pendingHistoryReview(),projects:projects(),embedding:projectConfig().embeddingModel?store.embeddingStats(projectConfig().embeddingModel!):null,volumes:store.volumes(),plan:store.plan(),working:store.workingCopy()??null,entities:store.entities(),constraints:store.constraints(),latestEvents:store.latestEvents(),usage:store.usage(jobId),findings:store.loadDraft("current")?auditCandidate(store.loadDraft("current")!,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints()):[],chapters:store.chapterList(),documents:store.documentList(),revision:store.revision(),account:demo?"Demo · 无网络":session?.email??(session?"Connected":null),branch,branches:branchList(),branchInfo:branchInfo(),config:projectConfig(),demo,accounts:vault.profiles.map(p=>({id:p.registration.clientId,label:(p.registration.email??"ChatGPT")+" · "+p.registration.clientId.slice(-6),connected:!!p.session})),activeAccount:vault.activeId??null,draft:store.loadDraft("current")??null,job:job?{id:job.id,status:job.status,stages:Object.keys(job.stages),model:(job.input as TaskInput).model,recoverable:["failed","running","pending"].includes(job.status)&&!!(job.stages.write as {chapter?:{body?:string}}|undefined)?.chapter?.body,review:(job.stages.review as {review?:string}|undefined)?.review,included:(job.stages.context as {included?:string[]}|undefined)?.included}:null,skill:modules.map(m=>m.id)};
  });
  handler("novel:login",async a=>{
  if(demo)throw new Error("Demo mode");
@@ -268,7 +270,7 @@ if(instance)app.whenReady().then(async()=>{
  const approved=await confirmInWindow({title:"导入正式章节",action:"确认导入",message:"按文件名自然排序追加 "+items.length+" 章？",detail:items.slice(0,10).map(x=>x.title).join("\n")+"\n导入不会自动提取人物或伏笔状态。"});
  if(!approved)return 0;store.importChapters(items,true);return items.length;
  });
- handler("novel:branch",a=>{const name=requireString(a.name,40);if(a.fork===true){const path=branchPath(name);if(existsSync(path)||branchList().some(b=>b.toLowerCase()===name.toLowerCase()))throw new Error("Branch already exists");try{store.fork(path,a.through);}catch(e){rmSync(path,{force:true});throw e;}}else if(!branchList().includes(name))throw new Error("Unknown branch");openBranch(name);return true;});
+ handler("novel:branch",a=>{const name=requireString(a.name,40);if(a.fork===true){const path=branchPath(name);if(existsSync(path)||branchList().some(b=>b.toLowerCase()===name.toLowerCase()))throw new Error("Branch already exists");try{store.fork(path,a.through,branch);}catch(e){rmSync(path,{force:true});throw e;}}else if(!branchList().includes(name))throw new Error("Unknown branch");openBranch(name);return true;});
  handler("novel:importDocuments",async()=>{const r=await dialog.showOpenDialog(win,{properties:["openFile","multiSelections"],filters:[{name:"Text",extensions:["md","txt"]}]});if(r.canceled)return 0;let count=0;for(const path of r.filePaths){if(statSync(path).size>1000000)throw new Error("Document too large");const title=basename(path);store.putDocument("import-"+randomUUID(),title,readFileSync(path,"utf8"));count++;}return count;});
  ipcMain.handle("novel:cancel",e=>{if(e.sender!==win.webContents||e.senderFrame!==win.webContents.mainFrame)throw new Error("Unauthorized IPC");controller?.abort();return true;});
  handler("novel:document",a=>{store.putDocument(requireString(a.id,200),requireString(a.title,500),requireString(a.body),a.required===true,parseKnowledgeMeta(a.meta));return true;});
@@ -469,6 +471,45 @@ if(instance)app.whenReady().then(async()=>{
   try{target=new NovelStore(path);const raw=JSON.parse(readFileSync(file,"utf8"));if(raw?.format==="novel-runtime/archive-v1")target.restoreArchive(raw);else restoreProject(target,raw);target.close();target=undefined;}catch(e){target?.close();rmSync(path,{force:true});throw e;}
   openBranch(name);return true;
  });
+ handler("novel:deleteChapter",async a=>{
+  if(a?.approved!==true||a.project!==project||a.branch!==branch)throw Error("Confirm current chapter removal");
+  const n=a.number,reason=store.canRemoveLastChapter(n,a.revision);if(reason)throw Error(reason);
+  const approved=await confirmInWindow({title:"删除正式章节",action:"确认安全回退",destructive:true,message:"回退末尾第 "+n+" 章？此操作会从当前史实移除该章及其状态。",detail:"操作前会自动创建完整分支 JSON 备份。其他章节不会重新编号。"});
+  if(!approved)return null;
+  const archiveDir=join(projectRoot,"deleted-chapter-archives");mkdirSync(archiveDir,{recursive:true,mode:0o700});
+  const path=join(archiveDir,"chapter-"+n+"-"+randomUUID()+".json"),content=JSON.stringify(store.archiveRows());
+  if(Buffer.byteLength(content)>100000000)throw Error("Archive exceeds 100 MB");
+  writeFileSync(path,content,{encoding:"utf8",flag:"wx",mode:0o600});
+  store.removeLastChapter(n,a.revision,true);
+  return {path};
+ });
+ handler("novel:archiveBranch",async a=>{
+  const name=requireString(a?.name,40);
+  if(a.approved!==true||a.project!==project||a.branch!==branch||a.revision!==store.revision()||name==="main"||name===branch||!branchList().includes(name))throw Error("Only an inactive non-main branch can be archived");
+  if(branchInfo().some(b=>b.parent===name))throw Error("Archive descendant branches first");
+  if(!(await confirmInWindow({title:"归档剧情分支",action:"归档分支",destructive:true,message:"将 "+name+" 从当前书架的活跃分支移除？",detail:"原 SQLite 文件会移入归档目录，另保存可通过恢复备份入口读取的 JSON。"})))return null;
+  const file=branchPath(name),folder=join(projectRoot,"archived-branches");mkdirSync(folder,{recursive:true,mode:0o700});
+  const target=new NovelStore(file);let content:string;try{content=JSON.stringify(target.archiveRows());}finally{target.close();}
+  if(Buffer.byteLength(content)>100000000)throw Error("Archive exceeds 100 MB");
+  if(existsSync(file+"-wal")||existsSync(file+"-shm")||existsSync(file+"-journal"))throw Error("Branch is in use; retry after closing it");
+  const id=randomUUID(),path=join(folder,name+"-"+id+".json");
+  writeFileSync(path,content,{encoding:"utf8",flag:"wx",mode:0o600});
+  renameSync(file,join(folder,name+"-"+id+".sqlite"));return {path};
+ });
+ handler("novel:archiveProject",async a=>{
+  const id=requireString(a?.id,100);
+  if(a.approved!==true||id==="legacy"||id===project||!library.ids().includes(id))throw Error("Only an inactive non-legacy project can be archived");
+  if(!(await confirmInWindow({title:"归档小说工程",action:"归档工程",destructive:true,message:"将所选小说移出本地书架？",detail:"会保留完整工程目录和所有分支 JSON 备份，可通过恢复整本小说重新打开。"})))return null;
+  const source=library.path(id),archiveDir=join(root,"archived-projects");mkdirSync(archiveDir,{recursive:true,mode:0o700});
+  const names=["main",...readdirSync(join(source,"branches")).filter(n=>n.endsWith(".sqlite")).map(n=>n.slice(0,-7))];
+  const branches=names.map(name=>{if(!validBranchName(name))throw Error("Invalid archived branch");const path=name==="main"?join(source,"novel.sqlite"):join(source,"branches",name+".sqlite");const db=new NovelStore(path);try{return {name,archive:db.archiveRows()};}finally{db.close();}});
+  const titleFile=join(source,"title.txt"),title=existsSync(titleFile)?readFileSync(titleFile,"utf8"):id,content=JSON.stringify(parseBookArchive({format:"novel-runtime/book-v1",title,activeBranch:"main",branches}));
+  if(Buffer.byteLength(content)>100000000)throw Error("Book archive exceeds 100 MB");
+  const key=id+"-"+randomUUID(),path=join(archiveDir,key+".json");
+  writeFileSync(path,content,{encoding:"utf8",flag:"wx",mode:0o600});
+  renameSync(source,join(archiveDir,key));return {path};
+ });
+ handler("novel:exportChapter",async n=>{if(!Number.isSafeInteger(n)||n<1)throw Error("Invalid chapter number");const chapter=store.chapter(n);if(!chapter)throw Error("Unknown chapter");const r=await dialog.showSaveDialog(win,{defaultPath:"chapter-"+n+".md",filters:[{name:"Markdown",extensions:["md"]}]});if(r.canceled||!r.filePath)return false;writeFileSync(r.filePath,"# "+chapter.title+"\n\n"+chapter.body,"utf8");return true;});
  handler("novel:export",async()=>{const r=await dialog.showSaveDialog(win,{defaultPath:"novel.md",filters:[{name:"Markdown",extensions:["md"]}]});if(r.canceled||!r.filePath)return false;writeFileSync(r.filePath,store.chapters().map(c=>"# "+c.title+"\n\n"+c.body).join("\n\n"),"utf8");return true;});
  win.loadFile(join(dir,"index.html"));
 }).catch(e=>{console.error("Application startup failed:",e instanceof Error?e.message:String(e));if(!demo)dialog.showErrorBox("Novel Runtime 启动失败","无法安全打开小说工程："+(e instanceof Error?e.message:String(e))+"。原有数据库不会被自动覆盖。请检查本地备份。");app.exit(1);});

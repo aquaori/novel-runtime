@@ -13,10 +13,12 @@ export function UpdatePanel({
   api,
   blocked,
   install,
+  inline=false,
 }: {
   api: UpdateApi;
   blocked: boolean;
   install: () => Promise<UpdateStatus>;
+  inline?:boolean;
 }) {
   const {confirmAction}=usePrompts();
   const [status, setStatus] = useState<UpdateStatus | null>(null),
@@ -81,7 +83,7 @@ export function UpdatePanel({
   return (
     <section
       ref={panel}
-      className="updateCorner"
+      className={inline?"updateCorner inlineUpdate":"updateCorner"}
       aria-label="软件更新"
       onKeyDown={(event) => {
         if (event.key === "Escape" && expanded) {
@@ -90,7 +92,7 @@ export function UpdatePanel({
         }
       }}
     >
-      <button
+      {!inline&&<button
         ref={trigger}
         className={"updateIndicator " + (["available", "ready"].includes(status.phase) ? "hasUpdate" : "")}
         aria-label={labels[status.phase] + " · " + status.version}
@@ -101,15 +103,15 @@ export function UpdatePanel({
       >
         <Icon name="refresh" size={15} />
         {showStatus && <span>{labels[status.phase]}</span>}
-      </button>
-      {expanded && (
+      </button>}
+      {(expanded||inline) && (
         <div className="updatePopup" id="update-popup">
-          <header className="panelHeading">
+          {!inline&&<header className="panelHeading">
             <h3>软件更新</h3>
             <button className="iconButton" aria-label="关闭" title="关闭" onClick={close}>
               <Icon name="close" size={16} />
             </button>
-          </header>
+          </header>}
           <small>当前版本 {status.version}</small>
           <label>
             发布通道

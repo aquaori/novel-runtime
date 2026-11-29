@@ -2,7 +2,7 @@ import React, {createContext, useContext, useLayoutEffect, useState, useEffect} 
 import type {PlanNode, PlanLevel} from "../src/planner.js";
 import {levels, planImpact, reorderScene, planDiagnostics} from "../src/planner.js";
 import type {StoryGraph, StoryPoint, GraphIssue} from "../src/story-graph.js";
-import type {Proposal} from "../src/proposals.js";
+import type {Proposal,SingleChange} from "../src/proposals.js";
 import type {CopilotResult} from "../src/copilot.js";
 import type {Candidate, Chapter} from "../src/store.js";
 import type {MemorySummary} from "../src/memory.js";
@@ -11,7 +11,9 @@ import type {Constraint} from "../src/constraints.js";
 import type {Volume} from "../src/library.js";
 import {EventEditor} from "./event-editor.js";
 import {diffLines} from "../src/diff.js";
-import {Icon, WorkspaceEmpty, type IconName, usePrompts} from "./ui.js";
+import {ContextMenu,type MenuItem,type ReferenceView} from "./redesign.js";
+import type {NarrativeEvent} from "../src/narrative.js";
+import {Dialog,DialogHeader,Icon, WorkspaceEmpty, type IconName, usePrompts} from "./ui.js";
 type StudioData = {
   revision: number;
   plan: PlanNode[];
@@ -30,9 +32,10 @@ type StudioData = {
     annotatedChapters: number;
   };
   summaries: (MemorySummary & {valid: boolean})[];
+  latestEvents:NarrativeEvent[];
   historyReview: number[];
   chapters: {number: number; title: string; chars: number}[];
-  documents: {id: string; title: string; status: string}[];
+  documents: {id: string; title: string; status: string;category?:string}[];
   entities: EntityLink[];
   constraints: Constraint[];
   volumes: Volume[];
@@ -40,7 +43,7 @@ type StudioData = {
 type Impact = {chapter: number; affected: number[]; review: number[]};
 type AssistantData = Pick<
   StudioData,
-  "revision" | "messages" | "copilotTrace" | "writingTask" | "proposals" | "documents"
+  "revision" | "messages" | "copilotTrace" | "writingTask" | "proposals" | "documents" | "chapters" | "entities"
 >;
 export interface StudioApi {
   studioStatus(): Promise<StudioData>;
@@ -56,6 +59,7 @@ export interface StudioApi {
   summarySave(a: unknown): Promise<MemorySummary>;
   summaryDelete(a: unknown): Promise<boolean>;
   readChapter(n: number): Promise<Chapter>;
+  readDocument(id:string):Promise<{id:string;title:string;body:string;status:string}>;
   canonVersions(n: number): Promise<{id: number; candidate: Candidate; created: number}[]>;
   revisionBatches(): Promise<{id: number; created: number; chapters: number[]; revision: number}[]>;
   rollbackBatch(a: unknown): Promise<unknown>;
@@ -127,9 +131,11 @@ function PlanPanel({
   run,
   reload,
   disabled,
-  useGoal,
+  useGoal,initialTarget,onPin,
 }: {
   data: StudioData;
+  initialTarget?:string;
+  onPin?:(v:ReferenceView)=>void;
   api: StudioApi;
   run: (fn: () => Promise<void>) => void;
   reload: () => Promise<void>;
@@ -138,11 +144,12 @@ function PlanPanel({
 }) {
   const {confirmAction, notify} = usePrompts();
   const [nodes, setNodes] = useState(data.plan),
-    [selected, setSelected] = useState(data.plan[0]?.id ?? ""),
+    [selected, setSelected] = useState(data.plan.find(n=>n.id===initialTarget)?.id??data.plan[0]?.id ?? ""),
     [impact, setImpact] = useState<ReturnType<typeof planImpact> | null>(null);
   const node = nodes.find((n) => n.id === selected),
     dirty = JSON.stringify(nodes) !== JSON.stringify(data.plan);
   const [checkpoint, setCheckpoint] = useState<{nodes: PlanNode[]; selected: string} | null>(null);
+  const [planMenu,setPlanMenu]=useState<{x:number;y:number;items:MenuItem[]}|null>(null);
   useStudioChanges(dirty);
   function cancelPlanChanges() {
     setNodes(checkpoint?.nodes ?? data.plan);
@@ -199,6 +206,7 @@ function PlanPanel({
     setNodes(offset < 0 ? reorderScene(nodes, node.id, target.id) : reorderScene(nodes, target.id, node.id));
     setImpact(null);
   }
+  function nodeMenu(ev:React.MouseEvent,n:PlanNode){ev.preventDefault();if(disabled)return;const siblings=nodes.filter(x=>x.parent===n.parent&&x.level==="scene"),at=siblings.findIndex(x=>x.id===n.id);const shift=(offset:number)=>{const target=siblings[at+offset];if(target){setNodes(offset<0?reorderScene(nodes,n.id,target.id):reorderScene(nodes,target.id,n.id));setImpact(null);}};setPlanMenu({x:ev.clientX,y:ev.clientY,items:[{label:"新增子节点",icon:"plus",disabled:n.level==="scene",run:()=>add(n)},{label:"以此目标开写",icon:"pen",disabled:!n.goal.trim(),run:()=>useGoal(n.goal)},{label:"在写作台分屏钉选",icon:"panel",disabled:!onPin,run:()=>onPin?.({title:n.title,detail:"大纲 · "+labels[n.level]+" · "+n.start+"–"+n.end+"章",body:n.goal})},{label:"上移场景",icon:"undo",separator:true,disabled:n.level!=="scene"||at<1,run:()=>shift(-1)},{label:"下移场景",icon:"redo",disabled:n.level!=="scene"||at===siblings.length-1,run:()=>shift(1)},...(["planned","completed","abandoned"] as const).map(status=>({label:"标为 "+({planned:"规划",completed:"完成",abandoned:"废弃"})[status],icon:"check" as const,disabled:n.status===status,run:()=>{setNodes(old=>old.map(x=>x.id===n.id?{...x,status}:x));setImpact(null);}})),{label:"删除节点…",icon:"trash",danger:true,separator:true,run:()=>{if(nodes.some(x=>x.parent===n.id||x.dependsOn.includes(n.id))){notify("请先移除子节点与依赖。");return;}setCheckpoint({nodes,selected});setNodes(old=>old.filter(x=>x.id!==n.id));if(selected===n.id)setSelected("");setImpact(null);}}]});}
   const walk = (parent: string | null, depth = 0): React.ReactNode =>
     nodes
       .filter((n) => n.parent === parent)
@@ -222,6 +230,7 @@ function PlanPanel({
                 notify(err instanceof Error ? err.message : String(err));
               }
             }}
+            onContextMenu={ev=>nodeMenu(ev,n)}
             onClick={() => setSelected(n.id)}
           >
             <small>
@@ -237,7 +246,7 @@ function PlanPanel({
         </React.Fragment>
       ));
   return (
-    <div className="studioSplit planWorkspace">
+    <div className="studioSplit planWorkspace">{planMenu&&<ContextMenu {...planMenu} onClose={()=>setPlanMenu(null)}/>}
       <div className="studioList outlineRail">
         <div className="panelHeading">
           <h3>规划目录</h3>
@@ -332,7 +341,7 @@ function PlanPanel({
               <button disabled={disabled} onClick={remove}>
                 删除节点
               </button>
-              <button disabled={disabled || !node.goal.trim()} onClick={() => useGoal(node.goal)}>
+              <button disabled={disabled||!onPin} onClick={()=>onPin?.({title:node.title,detail:"大纲 · "+labels[node.level]+" · "+node.start+"–"+node.end+"章",body:node.goal})}><Icon name="panel" size={15}/>钉选到写作台</button><button disabled={disabled || !node.goal.trim()} onClick={() => useGoal(node.goal)}>
                 用于创作目标
               </button>
             </div>
@@ -440,6 +449,22 @@ function CopilotPanel({
 }) {
   const {confirmAction} = usePrompts();
   const [view, setView] = useState<"chat" | "proposals" | "trace">("chat");
+  const [reviewProposal,setReviewProposal]=useState<{id:string;payload:Proposal;before:string;after:string;revision:number}|null>(null);
+  async function previewProposal(id:string,payload:Proposal){
+    const snapshot=await api.studioStatus();
+    const changes=payload.change.kind==="batch"?payload.change.changes:[payload.change];
+    const before:unknown[]=[],after:unknown[]=[];
+    for(const c of changes as SingleChange[]){
+      if(c.kind==="knowledge"){
+        const docs=await Promise.all(c.documents.filter(d=>snapshot.documents.some(x=>x.id===d.id)).map(d=>api.readDocument(d.id)));
+        before.push({kind:c.kind,documents:docs});after.push(c);
+      }else{
+        const old=c.kind==="outline"?snapshot.plan:c.kind==="entities"?snapshot.entities:c.kind==="constraints"?snapshot.constraints:c.kind==="storyGraph"?snapshot.graph:snapshot.writingTask;
+        before.push({kind:c.kind,value:old});after.push({kind:c.kind,value:c.kind==="outline"?c.nodes:c.kind==="entities"?c.entities:c.kind==="constraints"?c.constraints:c.kind==="storyGraph"?c.graph:c});
+      }
+    }
+    setReviewProposal({id,payload,before:JSON.stringify(before,null,2),after:JSON.stringify(after,null,2),revision:snapshot.revision});
+  }
   const [trace, setTrace] = useState<Awaited<ReturnType<StudioApi["taskTrace"]>>>(null);
   const [ids, setIds] = useState<string[]>([]);
   const thread = React.useRef<HTMLDivElement>(null);
@@ -457,8 +482,10 @@ function CopilotPanel({
     });
   }
 
+  function proposalCards(){return data.proposals.map(({id,payload})=><section className="studioCard proposalCard" key={id}><header><span className="proposalIcon"><Icon name="spark" size={15}/></span><h4>{payload.description}</h4></header><small>{payload.change.kind} · revision {payload.revision}</small><span className={payload.revision===data.revision?"draftStamp":"reviewBadge"}>{payload.revision===data.revision?"待审批":"提案已过期"}</span>{payload.change.kind==="knowledge"?payload.change.documents.map(d=><details key={d.id}><summary>{d.title} · {d.status}</summary><pre>{d.body}</pre></details>):<details><summary>展开完整变更</summary><pre>{JSON.stringify(payload.change,null,2)}</pre></details>}<div className="toolbar proposalActions"><button disabled={disabled} onClick={()=>run(()=>previewProposal(id,payload))}>查看差异</button><button className="primary" disabled={disabled||payload.revision!==data.revision} onClick={()=>run(async()=>{if(!(await confirmAction("确认将此完整提案应用到正式工程？")))return;await api.proposal({id,approved:true});await reload();})}><Icon name="check" size={14}/>批准</button><button disabled={disabled} onClick={()=>run(async()=>{await api.proposal({id,reject:true});await reload();})}>拒绝</button></div></section>);}
   return (
     <section className="assistantPanel" aria-label="AI 助手">
+      {reviewProposal&&<Dialog label="提案差异审批" className="proposalReviewDialog" onClose={()=>{if(!disabled)setReviewProposal(null);}}><DialogHeader title="提案差异审批" detail={reviewProposal.payload.description} onClose={()=>setReviewProposal(null)} closeDisabled={disabled}/><div className="proposalReviewMeta"><span className="draftStamp">待作者审批</span><span>Revision {reviewProposal.payload.revision} · 当前 {reviewProposal.revision}</span></div><div className="proposalReviewScroll"><div className="proposalDiffGrid"><section><h3>现有工程内容</h3><pre>{reviewProposal.before}</pre></section><section><h3>拟议变更</h3><pre>{reviewProposal.after}</pre></section></div><h3>变更明细</h3><div className="diff proposalDiff">{diffLines(reviewProposal.before,reviewProposal.after).map((line,i)=><div key={i} className={line.kind}>{line.kind==="add"?"+ ":line.kind==="remove"?"− ":"  "}{line.text||" "}</div>)}</div></div><div className="dialogActions"><small className="muted">作者批准后才写入工程；旧提案不可覆盖新修订。</small><button disabled={disabled} onClick={()=>run(async()=>{await api.proposal({id:reviewProposal.id,reject:true});setReviewProposal(null);await reload();})}>拒绝提案</button><button className="primary" disabled={disabled||reviewProposal.revision!==reviewProposal.payload.revision||data.revision!==reviewProposal.payload.revision} onClick={()=>run(async()=>{if(!await confirmAction("确认将此完整提案应用到正式工程？"))return;await api.proposal({id:reviewProposal.id,approved:true});setReviewProposal(null);await reload();})}>批准提案</button></div></Dialog>}
       <nav className="assistantTabs" aria-label="AI 助手页面">
         <button aria-pressed={view === "chat"} onClick={() => setView("chat")}>
           对话
@@ -488,6 +515,7 @@ function CopilotPanel({
               <div>{message.content}</div>
             </article>
           ))}
+          {view==="chat"&&data.proposals.length>0&&<div className="proposalQueue"><div className="panelHeading"><h3>待审批提案</h3><span className="stateBadge">{data.proposals.length} 项</span></div>{proposalCards()}</div>}
           {disabled && <small role="status">正在处理…</small>}
         </div>
         <form
@@ -511,6 +539,7 @@ function CopilotPanel({
               }
             }}
           />
+          <div className="composerReferences">{(data.documents.length+data.chapters.length+data.entities.length)>0&&<select aria-label="引用设定文档" value="" disabled={disabled} onChange={ev=>{if(ev.target.value)controls.onMessageChange(controls.message+" @"+ev.target.value+" ");}}><option value="">＋ 添加引用</option><optgroup label="设定文档">{data.documents.map(d=><option key={d.id} value={d.title}>{d.title}</option>)}</optgroup><optgroup label="正式章节">{data.chapters.map(c=><option key={c.number} value={"第"+c.number+"章 "+c.title}>第{c.number}章 {c.title}</option>)}</optgroup><optgroup label="人物与实体">{data.entities.map(e=><option key={e.id} value={e.id}>{e.id}</option>)}</optgroup></select>}<small>Ctrl + Enter 发送</small></div>
           <div className="composerActions">
             {controls.models.length > 0 ? (
               <select
@@ -546,56 +575,7 @@ function CopilotPanel({
           {data.proposals.length === 0 && (
             <p className="panelBlank">协作生成的提案会出现在这里，由作者确认后写入工程。</p>
           )}
-          {data.proposals.map(({id, payload}) => (
-            <section className="studioCard" key={id}>
-              <h4>{payload.description}</h4>
-              <small>
-                {payload.change.kind} · revision {payload.revision}
-              </small>
-              {payload.change.kind === "knowledge" ? (
-                payload.change.documents.map((d) => (
-                  <details key={d.id}>
-                    <summary>
-                      {d.title} · {d.status}
-                    </summary>
-                    <pre>{d.body}</pre>
-                  </details>
-                ))
-              ) : (
-                <details>
-                  <summary>完整变更</summary>
-                  <pre>{JSON.stringify(payload.change, null, 2)}</pre>
-                </details>
-              )}
-              <div className="toolbar">
-                <button
-                  className="primary"
-                  disabled={disabled || payload.revision !== data.revision}
-                  onClick={() =>
-                    run(async () => {
-                      if (!(await confirmAction("确认将此完整提案应用到正式工程？"))) return;
-                      await api.proposal({id, approved: true});
-                      await reload();
-                    })
-                  }
-                >
-                  批准
-                </button>
-                <button
-                  disabled={disabled}
-                  onClick={() =>
-                    run(async () => {
-                      await api.proposal({id, reject: true});
-                      await reload();
-                    })
-                  }
-                >
-                  拒绝
-                </button>
-                {payload.revision !== data.revision && <small>提案已过期</small>}
-              </div>
-            </section>
-          ))}
+          {view==="proposals"&&proposalCards()}
           {data.writingTask && (
             <section className="studioCard">
               <h3>已批准创作任务</h3>
@@ -681,7 +661,7 @@ function TimelinePanel({
 }) {
   const {confirmAction} = usePrompts();
   const [graph, setGraph] = useState(data.graph),
-    [pointId, setPointId] = useState(""),
+    [pointId, setPointId] = useState(data.graph.points[0]?.id??""),
     [placeName, setPlaceName] = useState(""),
     [rangeStart, setRangeStart] = useState(1),
     [rangeEnd, setRangeEnd] = useState(Math.min(5, Math.max(1, data.chapters.length)));
@@ -1228,8 +1208,10 @@ function MetaPanel({
   api,
   run,
   reload,
-  disabled,
+  disabled,initialTarget,onPin,
 }: {
+  initialTarget?:string;
+  onPin?:(v:ReferenceView)=>void;
   data: StudioData;
   api: StudioApi;
   run: (fn: () => Promise<void>) => void;
@@ -1244,8 +1226,15 @@ function MetaPanel({
     JSON.stringify([entities, constraints, volumes]) !==
       JSON.stringify([data.entities, data.constraints, data.volumes]),
   );
-  const [entityIndex, setEntityIndex] = useState(0),
+  const [entityMenu,setEntityMenu]=useState<{x:number;y:number;items:MenuItem[]}|null>(null);
+  const [entityIndex, setEntityIndex] = useState(Math.max(0,data.entities.findIndex(e=>e.id===initialTarget))),
     entity = entities[entityIndex];
+  const [dossierDoc,setDossierDoc]=useState<{title:string;body:string;status:string}|null>(null);
+  const docId=entity?data.documents.find(d=>d.category==="character"&&[entity.id,...entity.aliases].includes(d.title))?.id:undefined;
+  useEffect(()=>{let active=true;setDossierDoc(null);if(docId)void api.readDocument(docId).then(d=>{if(active)setDossierDoc(d)}).catch(()=>{});return()=>{active=false};},[api,docId]);
+  const currentEvents=(data.latestEvents??[]).filter(e=>e.entityId===entity?.id);
+  function pinEntity(e:EntityLink){run(async()=>{const match=data.documents.find(d=>d.category==="character"&&[e.id,...e.aliases].includes(d.title));const doc=match?await api.readDocument(match.id):null;const state=(data.latestEvents??[]).filter(x=>x.entityId===e.id).map(x=>x.field+"："+x.value+"（第"+x.chapter+"章）");onPin?.({title:e.id,detail:"人物与实体 · 只读档案",body:[doc?.body,"别名："+e.aliases.join("、"),"关联："+e.related.join("、"),...state].filter(Boolean).join("\n\n")});});}
+  const [allRules,setAllRules]=useState(false);
   const updateEntity = (change: Partial<EntityLink>) =>
     setEntities((old) => old.map((x, i) => (i === entityIndex ? {...x, ...change} : x)));
   const updateRule = (i: number, change: Partial<Constraint>) =>
@@ -1281,13 +1270,14 @@ function MetaPanel({
       ]),
     );
   return (
-    <div className="studioSplit referenceWorkspace">
+    <div className="studioSplit referenceWorkspace">{entityMenu&&<ContextMenu {...entityMenu} onClose={()=>setEntityMenu(null)}/>}
       <div className="studioList">
         <h3>人物与依赖</h3>
         {entities.map((e, i) => (
           <button
             className={"planNode " + (i === entityIndex ? "active" : "")}
             key={i}
+            onContextMenu={ev=>{ev.preventDefault();if(disabled)return;setEntityMenu({x:ev.clientX,y:ev.clientY,items:[{label:"打开实体档案",icon:"book",run:()=>setEntityIndex(i)},{label:"在写作台分屏钉选",icon:"panel",disabled:!onPin,run:()=>pinEntity(e)},{label:"复制引用 @"+e.id,icon:"quote",run:()=>void navigator.clipboard.writeText("@"+e.id).catch(()=>{})},{label:"删除条目（待保存）",icon:"trash",danger:true,separator:true,run:()=>{setEntities(old=>old.filter((_,j)=>j!==i).map(x=>({...x,related:x.related.filter(r=>r!==e.id)})));setEntityIndex(0);}}]});}}
             onClick={() => setEntityIndex(i)}
           >
             <b>{e.id || "新实体"}</b>
@@ -1303,35 +1293,13 @@ function MetaPanel({
         >
           新增实体
         </button>
-        <h3>实体关系图</h3>
-        <svg className="relationshipGraph" viewBox="0 0 460 330" role="img" aria-label="实体关系图">
-          {shown.flatMap((e) =>
-            e.related
-              .filter((r) => positions.has(r))
-              .map((r) => {
-                const a = positions.get(e.id)!,
-                  b = positions.get(r)!;
-                return <line key={e.id + ":" + r} x1={a.x} y1={a.y} x2={b.x} y2={b.y} />;
-              }),
-          )}
-          {shown.map((e) => {
-            const a = positions.get(e.id)!;
-            return (
-              <g key={e.id}>
-                <circle cx={a.x} cy={a.y} r={18} />
-                <text x={a.x} y={a.y + 31} textAnchor="middle" fontSize="12">
-                  {e.id.slice(0, 12)}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
-        {entities.length > 35 && <small>图仅显示前35项，完整数据见列表。</small>}
       </div>
       <div className="studioPane">
+        {entity&&<section className="studioCard dossierHeader"><span className="entityAvatar">{entity.id.slice(0,1)||"?"}</span><div><h2>{entity.id||"新实体"}</h2><small>人物与实体 · 本地故事圣经</small><div className="entityAliases">{entity.aliases.map((alias,i)=><span className="draftStamp" key={i}>{alias}</span>)}</div></div><div className="dossierStats"><div><small>出场章节</small><b>{data.analytics.characters.find(c=>c.entity===entity.id)?.chapters??0}</b></div><div><small>最近出场</small><b>{data.analytics.characters.find(c=>c.entity===entity.id)?.lastSeen??"—"}</b></div><div><small>关联实体</small><b>{entity.related.length}</b></div></div></section>}
+        <div className="dossierColumns">
         {entity && (
           <section className="studioCard">
-            <h3>实体档案</h3>
+            <div className="panelHeading"><h3>实体档案</h3><button disabled={disabled||!onPin} onClick={()=>pinEntity(entity)}><Icon name="panel" size={15}/>钉选到写作台</button></div>{dossierDoc&&<div className="entityDocument"><h4>基础设定 · {dossierDoc.status}</h4><div className="referenceText">{dossierDoc.body}</div></div>}
             <Field label="唯一名称">
               <input
                 value={entity.id}
@@ -1392,9 +1360,36 @@ function MetaPanel({
         >
           保存人物与依赖
         </button>
-        <h3>世界规则</h3>
+        <section className="studioCard entityGraphCard">        <h3>实体关系图</h3>
+        <svg className="relationshipGraph" viewBox="0 0 460 330" role="img" aria-label="实体关系图">
+          {shown.flatMap((e) =>
+            e.related
+              .filter((r) => positions.has(r))
+              .map((r) => {
+                const a = positions.get(e.id)!,
+                  b = positions.get(r)!;
+                return <line key={e.id + ":" + r} x1={a.x} y1={a.y} x2={b.x} y2={b.y} />;
+              }),
+          )}
+          {shown.map((e) => {
+            const a = positions.get(e.id)!;
+            return (
+              <g key={e.id}>
+                <circle cx={a.x} cy={a.y} r={18} />
+                <text x={a.x} y={a.y + 31} textAnchor="middle" fontSize="12">
+                  {e.id.slice(0, 12)}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+        {entities.length > 35 && <small>图仅显示前35项，完整数据见列表。</small>}
+</section>
+        </div>
+        {entity&&<section className="studioCard"><h3>最新史实状态</h3>{currentEvents.length?<div className="entityStates">{currentEvents.map(e=><article key={e.id}><b>{e.field} · {e.value}</b><small>第 {e.chapter} 章 · {e.kind??"state"}</small><p>{e.source.quote}</p></article>)}</div>:<p className="muted">该实体尚无已入库的状态记录。</p>}</section>}
+        <div className="panelHeading"><h3>{entity&&!allRules?"人物状态约束":"世界规则"}</h3>{entity&&<button aria-pressed={allRules} onClick={()=>setAllRules(v=>!v)}>{allRules?"仅当前人物":"查看全部规则"}</button>}</div>
         {constraints.map((r, i) => (
-          <section className="studioCard" key={i}>
+          <section className="studioCard" key={i} hidden={!!entity&&!allRules&&r.entity!==entity.id}>
             <div className="fields2">
               <Field label="规则 ID">
                 <input value={r.id} onChange={(e) => updateRule(i, {id: e.target.value})} />
@@ -1552,10 +1547,11 @@ function MemoryPanel({
   return (
     <div className="studioSplit memoryWorkspace">
       <div className="studioList">
-        <h3>历史摘要</h3>
+        <div className="panelHeading"><h3>摘要区间</h3><small>{data.summaries.length} 条</small></div>
+        <div className="memoryFilters"><span>全部 {data.summaries.length}</span><span>有效 {data.summaries.filter(s=>s.valid).length}</span><span>失效 {data.summaries.filter(s=>!s.valid).length}</span></div>
         {data.summaries.map((s) => (
           <button
-            className="planNode"
+            className={"planNode memoryItem "+(s.id===summary.id?"active ":"")+(!s.valid?"invalid":"")}
             key={s.id}
             onClick={() => setSummary({id: s.id, start: s.start, end: s.end, text: s.text})}
           >
@@ -1574,6 +1570,9 @@ function MemoryPanel({
         </button>
       </div>
       <div className="studioPane">
+        <section className="studioCard memoryDetail"><div className="panelHeading"><h2>第 {summary.start}–{summary.end} 章 · 历史摘要</h2><span className={savedSummary?.valid?"draftStamp":"reviewBadge"}>{savedSummary?savedSummary.valid?"有效":"已失效":"未保存"}</span></div>
+        {savedSummary&&!savedSummary.valid&&<p className="notice">正式原文已改变，当前摘要不再参与上下文。请核对原文后重新生成或更新。</p>}
+        {savedSummary&&<p className="muted">原文校验指纹：<code>{savedSummary.digest.slice(0,16)}…</code></p>}
         <div className="fields2">
           <Field label="起始章">
             <Num min={1} value={summary.start} onChange={(start) => setSummary({...summary, start})} />
@@ -1585,6 +1584,8 @@ function MemoryPanel({
         <p className="muted">
           每个摘要最多覆盖 50 章，原文摘要指纹变化后自动退出上下文。可分小段生成以满足模型预算。
         </p>
+        <h3>原文覆盖范围</h3><div className="memorySourceTable"><table><thead><tr><th>章节</th><th>正式标题</th><th>字数</th></tr></thead><tbody>{data.chapters.filter(c=>c.number>=summary.start&&c.number<=summary.end).map(c=><tr key={c.number}><td>第 {c.number} 章</td><td>{c.title}</td><td>{c.chars.toLocaleString()}</td></tr>)}</tbody></table></div>
+        <h3>当前摘要正文</h3>
         <textarea
           aria-label="章节摘要"
           rows={12}
@@ -1631,7 +1632,7 @@ function MemoryPanel({
               删除
             </button>
           )}
-        </div>
+        </div></section>
       </div>
     </div>
   );
@@ -1661,6 +1662,8 @@ function BatchPanel({
     [history, setHistory] = useState<{id: number; created: number; chapters: number[]; revision: number}[]>([]),
     [eventChapter, setEventChapter] = useState<number | null>(null);
   const [opened, setOpened] = useState<Chapter | null>(null);
+  const [step,setStep]=useState(1);
+  const [verified,setVerified]=useState("");
   useStudioChanges(
     batch.length > 0 ||
       useGraph ||
@@ -1675,7 +1678,7 @@ function BatchPanel({
           (a, b) => a.chapter.number - b.chapter.number,
         ),
       );
-      setImpact(null);
+      setImpact(null);setVerified("");setStep(1);
     });
   }
   const payload = () => ({
@@ -1683,6 +1686,8 @@ function BatchPanel({
     revision: data.revision,
     ...(useGraph ? {graph: JSON.parse(graphText)} : {}),
   });
+  const validated=!!impact&&verified===JSON.stringify(payloadSafe());
+  function payloadSafe(){try{return payload();}catch{return null;}}
   return (
     <div className="studioSplit revisionWorkspace batchWorkspace">
       <div className="studioList">
@@ -1753,6 +1758,9 @@ function BatchPanel({
         ))}
       </div>
       <div className="studioPane">
+        <nav className="batchSteps" aria-label="跨章修订流程">{["选取与编辑","全局影响校验","原子提交 / 回滚"].map((label,i)=><button key={label} disabled={disabled||(i>0&&!validated)} aria-current={step===i+1?"step":undefined} onClick={()=>setStep(i+1)}><span>{i+1}</span><b>{label}</b>{i<2&&<Icon name="chevron" size={15}/>}</button>)}</nav>
+        {step===1&&<section className="studioCard batchEditCard"><div className="panelHeading"><h3>选择修订章节</h3><span className="draftStamp">{batch.length} 章已准备</span></div>
+        <div className="batchChapterTable"><table><thead><tr><th>章节</th><th>标题</th><th>状态</th></tr></thead><tbody>{data.chapters.map(ch=><tr key={ch.number} onClick={()=>setNumber(ch.number)}><td>{ch.number}</td><td><button className="quiet" disabled={disabled} onClick={()=>{setNumber(ch.number);run(async()=>{const item=batch.find(c=>c.chapter.number===ch.number)?.chapter??await api.readChapter(ch.number);setOpened(item);setEdit(item);})}}>{ch.title}</button></td><td>{batch.some(c=>c.chapter.number===ch.number)?"已准备":"未选择"}</td></tr>)}</tbody></table></div>
         {edit && (
           <>
             <Field label="修订标题">
@@ -1825,15 +1833,18 @@ function BatchPanel({
           />
         )}
         <div className="toolbar">
-          <button
-            disabled={disabled || !batch.length}
-            onClick={() => run(async () => setImpact(await api.batchImpact(payload())))}
+          <button className="primary"
+            disabled={disabled || !batch.length || !!(edit&&opened&&(edit.body!==opened.body||edit.title!==opened.title)&&!batch.some(c=>JSON.stringify(c.chapter)===JSON.stringify(edit)))}
+            onClick={() => run(async () => {const request=payload();const response=await api.batchImpact(request);setImpact(response);setVerified(JSON.stringify(request));setStep(2);})}
           >
             验证完整批次
           </button>
+        </div></section>}
+        {step===2&&impact&&<section className="studioCard batchImpactCard"><div className="panelHeading"><h3>全局影响校验结果</h3><span className={validated?"draftStamp":"reviewBadge"}>{validated?"已验证":"需要重新验证"}</span></div><div className="batchMetrics">{[["修订章节",impact.chapters.length],["直接关联",impact.affected.length],["待复核章节",impact.review.length]].map(([label,value])=><div key={label}><small>{label}</small><b>{value}</b></div>)}</div><h3>影响范围</h3><table className="memorySourceTable"><thead><tr><th>类型</th><th>章节</th></tr></thead><tbody><tr><td>修订</td><td>{impact.chapters.join("、")||"无"}</td></tr><tr><td>直接关联</td><td>{impact.affected.join("、")||"无"}</td></tr><tr><td>待复核</td><td>{impact.review.join("、")||"无"}</td></tr></tbody></table><p className="notice">待复核章节会保留复核标记；只有经过作者确认的批次才会提交。</p><div className="toolbar"><button onClick={()=>setStep(1)}>返回编辑</button><button className="primary" disabled={!validated||disabled} onClick={()=>setStep(3)}>进入提交确认</button></div></section>}
+        {step===3&&impact&&<section className="studioCard batchImpactCard"><div className="panelHeading"><h3>原子提交预览</h3><span className={validated?"draftStamp":"reviewBadge"}>{validated?"已验证":"校验已过期"}</span></div><p>当前工程 revision {data.revision} · {batch.length} 章 · {batch.reduce((n,c)=>n+c.events.length,0)} 项状态变更</p><div className="memorySourceTable"><table><thead><tr><th>章节</th><th>标题</th><th>状态变更</th></tr></thead><tbody>{batch.map(c=><tr key={c.chapter.number}><td>{c.chapter.number}</td><td>{c.chapter.title}</td><td>{c.events.length}</td></tr>)}</tbody></table></div><p className="notice">本批改动将一次性提交。提交后可从修订批次历史回滚最新批次。</p><div className="toolbar"><button disabled={disabled} onClick={()=>setStep(2)}>返回影响校验</button>
           <button
             className="primary"
-            disabled={disabled || !impact}
+            disabled={disabled || !validated}
             onClick={() =>
               run(async () => {
                 if (!(await confirmAction("确认提交这些章节和关联状态？所有改动将一次性提交。"))) return;
@@ -1850,7 +1861,7 @@ function BatchPanel({
             修订 {impact.chapters.join("、")}；直接关联 {impact.affected.join("、") || "无"}；待复核{" "}
             {impact.review.length} 章。
           </p>
-        )}
+        )}</section>}
       </div>
     </div>
   );
@@ -1876,6 +1887,8 @@ function HistoryPanel({
   const [chapter, setChapter] = useState<Chapter | null>(null);
   const [versions, setVersions] = useState<Awaited<ReturnType<StudioApi["canonVersions"]>>>([]);
   const [chosen, setChosen] = useState<number | null>(null);
+  const [diffView,setDiffView]=useState<"split"|"inline"|"read">("split");
+  const [onlyChanges,setOnlyChanges]=useState(false);
   const prior = versions.find((version) => version.id === chosen);
   async function open(n: number) {
     const [current, previous] = await Promise.all([api.readChapter(n), api.canonVersions(n)]);
@@ -1986,9 +1999,10 @@ function HistoryPanel({
                 </button>
               </div>
             )}
-            {prior ? (
+            {prior&&<div className="versionComparisonToolbar"><div><b>对比版本</b><span className="versionTag">A · {new Date(prior.created).toLocaleString()}</span><span className="versionTag">B · 当前版本</span></div><div><label className="checkRow"><input type="checkbox" checked={onlyChanges} onChange={e=>setOnlyChanges(e.target.checked)}/>仅显示差异</label><select aria-label="版本对比模式" value={diffView} onChange={e=>setDiffView(e.target.value as typeof diffView)}><option value="split">并排对照</option><option value="inline">行内 Diff</option><option value="read">纯净阅读</option></select></div></div>}
+            {prior&&diffView==="split"?<div className="versionSplit" aria-label="并排版本对比">{(["A","B"] as const).map(side=><article key={side}><header><span>{side}</span><b>{side==="A"?"归档版本":"当前版本"}</b><small>{side==="A"?new Date(prior.created).toLocaleString():"当前"}</small></header><h2>{side==="A"?prior.candidate.chapter.title:chapter.title}</h2>{diffLines(prior.candidate.chapter.body,chapter.body).filter(line=>(side==="A"?line.kind!=="add":line.kind!=="remove")&&(!onlyChanges||line.kind==="add"||line.kind==="remove")).map((line,i)=><p key={i} className={line.kind}>{line.text||" "}</p>)}</article>)}</div>:prior&&diffView==="inline"? (
               <div className="preview diff versionDiff" aria-label="与当前版本的差异">
-                {diffLines(prior.candidate.chapter.body, chapter.body).map((line, index) => (
+                {diffLines(prior.candidate.chapter.body, chapter.body).filter(l=>!onlyChanges||l.kind==="add"||l.kind==="remove").map((line, index) => (
                   <div key={index} className={line.kind}>
                     {line.kind === "add" ? "+ " : line.kind === "remove" ? "− " : "  "}
                     {line.text}
@@ -2027,7 +2041,7 @@ export function AuthorStudio({
   initialChapter,
   onDirtyChange,
   assistant,
-  onOpenChapter,
+  onOpenChapter,initialTarget,onPinReference,
 }: {
   api: StudioApi;
   model: string;
@@ -2037,6 +2051,8 @@ export function AuthorStudio({
   onGoal: (s: string) => void;
   page: StudioPage | "assistant";
   initialChapter?: number;
+  initialTarget?:string;
+  onPinReference?:(v:ReferenceView)=>void;
   onDirtyChange?: (dirty: boolean) => void;
   assistant?: AssistantControls;
   onOpenChapter?: (number: number, replacement?: Chapter) => void;
@@ -2087,13 +2103,13 @@ export function AuthorStudio({
     const panelProps = {data, ...shared};
     switch (page) {
       case "plan":
-        panel = <PlanPanel {...panelProps} useGoal={onGoal} />;
+        panel = <PlanPanel {...panelProps} useGoal={onGoal} initialTarget={initialTarget} onPin={onPinReference}/>;
         break;
       case "timeline":
         panel = <TimelinePanel {...panelProps} model={model} />;
         break;
       case "meta":
-        panel = <MetaPanel {...panelProps} />;
+        panel = <MetaPanel {...panelProps} initialTarget={initialTarget} onPin={onPinReference}/>;
         break;
       case "memory":
         panel = <MemoryPanel {...panelProps} model={model} />;
