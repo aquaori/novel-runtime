@@ -31,7 +31,7 @@ export function checkConstraints(history:readonly NarrativeEvent[],events:readon
    switch(r.type){
     case "enum":bad=!r.values.includes(e.value);break;
     case "range":bad=!e.value.trim()||!Number.isFinite(Number(e.value))||Number(e.value)<r.min||Number(e.value)>r.max;break;
-    case "transition":bad=previous===r.from&&e.value===r.to;break;
+    case "transition":bad=(previous??e.observedPreviousValue)===r.from&&e.value===r.to;break;
     case "requires":bad=e.value===r.value&&state.get(r.otherEntity)?.get(r.otherField)!==r.otherValue;break;
    }
    if(bad)out.push({ruleId:r.id,eventId:e.id,message:r.id+" violated by "+e.entityId+"."+field+" = "+e.value});

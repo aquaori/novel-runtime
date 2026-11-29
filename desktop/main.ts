@@ -103,9 +103,9 @@ if(instance)app.whenReady().then(()=>{
  handler("novel:summaryDelete",a=>{store.deleteSummary(requireString(a.id,100),a.revision,a.approved===true);return true;});
  handler("novel:canonVersions",a=>{if(!Number.isSafeInteger(a)||a<1)throw Error("Invalid chapter");return store.canonVersions(a);});
  handler("novel:historyRevision",async a=>{const old=store.chapter(a.number);if(!old||a.revision!==store.revision())throw Error("Stale historical chapter");const chapter={...old,title:requireString(a.title,500),body:requireString(a.body)};const cfg=projectConfig();let candidate:Candidate;
- if(a.extract===true){progress("historical-revision");candidate=await prepareCandidate(new BudgetProvider(provider(validateModel(a.model)),cfg.requestBudget??48000),chapter,store.revision(),compileContext(store.historicalContext(old.number),cfg.contextBudget,cfg.tokenBudget).text);}else{const prior=store.events().filter(e=>e.chapter===old.number);if(prior.some(e=>!chapter.body.includes(e.source.quote)))throw Error("Original event evidence changed; re-extract state");candidate={chapter,events:prior.map(e=>({...e,status:"draft"})),expectedRevision:store.revision()};}
+ if(a.extract===true){progress("historical-revision");candidate=await prepareCandidate(new BudgetProvider(provider(validateModel(a.model)),cfg.requestBudget??48000),chapter,store.revision(),compileContext(store.historicalContext(old.number),cfg.contextBudget,cfg.tokenBudget).text,store.events(),store.constraints());}else{const prior=store.events().filter(e=>e.chapter===old.number);if(prior.some(e=>!chapter.body.includes(e.source.quote)))throw Error("Original event evidence changed; re-extract state");candidate={chapter,events:prior.map(e=>({...e,status:"draft"})),expectedRevision:store.revision()};}
  const impact=store.historicalImpact(candidate);return {candidate,impact};});
- handler("novel:batchPrepare",async a=>{const old=store.chapter(a.number);if(!old||a.revision!==store.revision())throw Error("Stale chapter");const chapter={...old,title:requireString(a.title,500),body:requireString(a.body)};if(a.extract===true){progress("historical-revision");return prepareCandidate(new BudgetProvider(provider(validateModel(a.model)),projectConfig().requestBudget??48000),chapter,store.revision(),compileContext(store.historicalContext(old.number),projectConfig().contextBudget,projectConfig().tokenBudget).text);}return {chapter,expectedRevision:store.revision(),events:store.events().filter(e=>e.chapter===old.number).map(e=>({...e,status:"draft"}))};});
+ handler("novel:batchPrepare",async a=>{const old=store.chapter(a.number);if(!old||a.revision!==store.revision())throw Error("Stale chapter");const chapter={...old,title:requireString(a.title,500),body:requireString(a.body)};if(a.extract===true){progress("historical-revision");return prepareCandidate(new BudgetProvider(provider(validateModel(a.model)),projectConfig().requestBudget??48000),chapter,store.revision(),compileContext(store.historicalContext(old.number),projectConfig().contextBudget,projectConfig().tokenBudget).text,store.events(),store.constraints());}return {chapter,expectedRevision:store.revision(),events:store.events().filter(e=>e.chapter===old.number).map(e=>({...e,status:"draft"}))};});
  handler("novel:batchImpact",a=>{const r=store.batchImpact(a.candidates,a.revision,a.graph);return {chapters:r.chapters,affected:r.affected,review:r.review,issues:r.issues};});
  handler("novel:batchCommit",a=>store.reviseBatch(a.candidates,a.revision,a.approved===true,a.graph));
  handler("novel:historyImpact",a=>store.historicalImpact(a));
@@ -210,7 +210,7 @@ if(instance)app.whenReady().then(()=>{
  if(store.events().some(e=>e.chapter===number))throw Error("Chapter already has confirmed state");
  const cfg=projectConfig(),compiled=compileContext(store.historicalContext(number),cfg.contextBudget,cfg.tokenBudget);
  progress("historical-extract");
- const candidate=await prepareCandidate(new BudgetProvider(provider(validateModel(a.model)),cfg.requestBudget??48000),c,store.revision(),compiled.text);
+ const candidate=await prepareCandidate(new BudgetProvider(provider(validateModel(a.model)),cfg.requestBudget??48000),c,store.revision(),compiled.text,store.events(),store.constraints());
  store.validateBackfill(candidate);
  return candidate;
  });
@@ -270,7 +270,7 @@ if(instance)app.whenReady().then(()=>{
   progress("review");
   const review=await p.generate({instructions:structuredReviewPrompt,context:JSON.stringify({references:compiled.text,chapter})});
   progress("extract");
-  const c={...await prepareCandidate(p,chapter,store.revision(),compiled.text),review,included:compiled.included,trace:compiled.trace,estimatedTokens:compiled.estimatedTokens,report:parseReview(review,chapter.body)};
+  const c={...await prepareCandidate(p,chapter,store.revision(),compiled.text,store.events(),store.constraints()),review,included:compiled.included,trace:compiled.trace,estimatedTokens:compiled.estimatedTokens,report:parseReview(review,chapter.body)};
   store.saveDraft("current",c);return {candidate:c,review,included:compiled.included,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints())};
  });
  handler("novel:revise",async a=>{
@@ -289,7 +289,7 @@ if(instance)app.whenReady().then(()=>{
  progress("review");
  const review=await p.generate({instructions:structuredReviewPrompt,context:JSON.stringify({context,body:revised})});
  progress("extract");
- const c={...await prepareCandidate(p,{...old.chapter,title,body:revised},old.expectedRevision,context),review,report:parseReview(review,revised)};
+ const c={...await prepareCandidate(p,{...old.chapter,title,body:revised},old.expectedRevision,context,store.events(),store.constraints()),review,report:parseReview(review,revised)};
  store.saveDraft("current",c);return {candidate:c,review,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints())};
  });
  handler("novel:quickEdit",async a=>{const body=requireString(a.body),title=requireString(a.title,500),selection=requireString(a.selection,10000),feedback=requireString(a.feedback,10000),cfg=projectConfig();const records=assembleChapterRecords(store,requireString(a.query,2000),feedback,cfg);const context=compileContext(records,cfg.contextBudget,cfg.tokenBudget,contextPolicy("quick")).text;progress("quick-edit");const revised=await targetedRevision(new BudgetProvider(provider(validateModel(a.model)),cfg.requestBudget??48000),body,selection,feedback,context);store.saveWorkingCopy(title,revised,store.chapterCount()+1);return revised;});
@@ -306,7 +306,7 @@ if(instance)app.whenReady().then(()=>{
  if(!Array.isArray(a.events)||a.events.length>100)throw new Error("Invalid event list");
  const events=a.events.map((raw:any):NarrativeEvent=>{
   const e=raw as NarrativeEvent;
-  return {id:requireString(e.id,100),chapter:old.chapter.number,entityId:requireString(e.entityId,200),field:requireString(e.field,200),value:requireString(e.value,10000),kind:e.kind,previousValue:e.previousValue===undefined?undefined:requireString(e.previousValue,10000),source:{chapterId:String(old.chapter.number),quote:requireString(e.source?.quote,10000)},status:"draft"};
+  return {id:requireString(e.id,100),chapter:old.chapter.number,entityId:requireString(e.entityId,200),field:requireString(e.field,200),value:requireString(e.value,10000),kind:e.kind,previousValue:e.previousValue===undefined?undefined:requireString(e.previousValue,10000),observedPreviousValue:e.observedPreviousValue===undefined?undefined:requireString(e.observedPreviousValue,10000),source:{chapterId:String(old.chapter.number),quote:requireString(e.source?.quote,10000)},status:"draft"};
  });
  const c={...old,events};const findings=auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints());
  if(findings.some(f=>f.severity==="error"))throw new Error("Event list violates canon or lacks evidence");

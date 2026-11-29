@@ -1,7 +1,7 @@
 import {Annotation, StateGraph, START, END} from "@langchain/langgraph";
 import {compileContext,type ContextRecord} from "./context.js";
 import type {ModelProvider} from "./provider.js";
-import {eventKinds,type EventKind,type NarrativeEvent} from "./narrative.js";
+import {eventKinds,eventKey,projectNarrative,type EventKind,type NarrativeEvent} from "./narrative.js";
 import {baseline,routeSkills,type Scene,type SkillModule} from "./skills.js";
 import {auditCandidate,type Finding} from "./audit.js";
 import type {Candidate,Chapter} from "./store.js";
@@ -23,23 +23,41 @@ function ruleText(modules:SkillModule[],stage:"plan"|"write"|"audit",scene:Scene
  for(const m of essential)if(!selected.chosen.some(x=>x.id===m.id))throw new Error("Required Skill module exceeds budget: "+m.id);
  return selected.chosen.map(m=>m.text).join("\n");
 }
-function unpackEvents(text:string,chapter:Chapter):NarrativeEvent[]{
+export function unpackEvents(text:string,chapter:Chapter,history:readonly NarrativeEvent[]=[],rules:readonly Constraint[]=[]):NarrativeEvent[]{
  const value:unknown=JSON.parse(text.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/g,""));
  if(!Array.isArray(value)||value.length>100)throw new Error("Invalid event extraction");
- return value.map((x:unknown)=>{
+ const state=projectNarrative(history,chapter.number-1);
+ const parsed=value.map((x:unknown)=>{
   if(!x||typeof x!=="object")throw new Error("Invalid event");
   const e=x as Record<string,unknown>;
   for(const k of ["entityId","field","value","quote"])if(typeof e[k]!=="string"||!String(e[k]).trim())throw new Error("Invalid event field "+k);
   const quote=String(e.quote);
   if(!chapter.body.includes(quote))throw new Error("Event quote absent from chapter");
   if(e.kind!==undefined&&!eventKinds.includes(e.kind as EventKind))throw new Error("Invalid event kind");
-  if(e.previousValue!==undefined&&typeof e.previousValue!=="string")throw new Error("Invalid previous state");
-  return {id:randomUUID(),chapter:chapter.number,entityId:String(e.entityId),field:String(e.field),value:String(e.value),kind:(e.kind??"state") as EventKind,previousValue:e.previousValue as string|undefined,source:{chapterId:String(chapter.number),quote},status:"draft"};
+  for(const k of ["previousValue","observedPreviousValue"])if(e[k]!==undefined&&(typeof e[k]!=="string"||String(e[k]).length>10000))throw Error("Invalid previous state");
+  if(e.persistence!==undefined&&!["durable","transient"].includes(String(e.persistence)))throw Error("Invalid persistence");
+  // Legacy model previousValue is an observation, not a trusted database CAS.
+  if(e.previousValue!==undefined&&e.observedPreviousValue!==undefined&&e.previousValue!==e.observedPreviousValue)throw Error("Conflicting previous state fields");
+  const observedPreviousValue=(e.observedPreviousValue??e.previousValue) as string|undefined;
+  const event:NarrativeEvent={id:randomUUID(),chapter:chapter.number,entityId:String(e.entityId),field:String(e.field),value:String(e.value),kind:(e.kind??"state") as EventKind,observedPreviousValue,source:{chapterId:String(chapter.number),quote},status:"draft"};
+  const key=eventKey(event);
+  return {event,key,transient:e.persistence==="transient"&&event.kind==="state"};
+ });
+ // Never drop a known state, protected rule field, non-state event, or part of a durable event chain.
+ const group=(e:NarrativeEvent,k:string)=>JSON.stringify([e.entityId,k]);
+ const protectedKeys=new Set(rules.flatMap(r=>[JSON.stringify([r.entity,r.field]),...(r.type==="requires"?[JSON.stringify([r.otherEntity,r.otherField])]:[])]));
+ const durable=new Set(parsed.filter(x=>!x.transient||state.get(x.event.entityId)?.has(x.key)||protectedKeys.has(group(x.event,x.key))).map(x=>group(x.event,x.key)));
+ return parsed.filter(x=>durable.has(group(x.event,x.key))).map(({event,key})=>{
+  const entity=state.get(event.entityId)??new Map<string,string>(),prior=entity.get(key);
+  // For a known key, keep contradictory observations as guards so the audit rejects them.
+  const result={...event,previousValue:prior===undefined?undefined:event.observedPreviousValue??prior};
+  entity.set(key,event.value);state.set(event.entityId,entity);return result;
  });
 }
-export async function prepareCandidate(provider:ModelProvider,chapter:Chapter,revision:number,context:string):Promise<Candidate>{
- const raw=await provider.generate({instructions:"提取本章实际发生的状态变化，严格区分事实与角色认知。仅输出 JSON 数组，每项含 entityId、field、value、quote 四个字符串及 kind（state、belief、foreshadowing、commitment、resource）。field 不含冒号；quote 必须原文逐字引用。若确定前值可提供 previousValue，否则省略。伏笔回收时沿用既有实体和字段、value 为 resolved。不得把角色推测当事实。无变化返回 []。",context:JSON.stringify({references:context,chapter})});
- return {chapter,events:unpackEvents(raw,chapter),expectedRevision:revision};
+export async function prepareCandidate(provider:ModelProvider,chapter:Chapter,revision:number,context:string,history:readonly NarrativeEvent[]=[],rules:readonly Constraint[]=[]):Promise<Candidate>{
+ const snapshot=[...projectNarrative(history,chapter.number-1)].flatMap(([entity,fields])=>[...fields].map(([key,value])=>({entity,key,value})));
+ const raw=await provider.generate({instructions:"提取本章实际发生且具有后续叙事价值的状态变化，按发生顺序排列。严格区分事实与角色认知。仅输出 JSON 数组，每项含 entityId、field、value、quote 四个字符串及 kind（state、belief、foreshadowing、commitment、resource）；field 不含冒号。quote 必须原文逐字引用。confirmedState 是数据库已确认状态，沿用其实体和字段名称；正文明确描述的变化前值使用 observedPreviousValue，未知则省略，不要生成 previousValue。首次记录不假定已有历史状态，同章连续变化按顺序提取。优先持久化人物生死、伤势、能力、重要位置、资源、关系、认知、承诺及伏笔；普通姿势、手势、开关门等短暂动作通常省略，除非关系后续剧情、既有状态或世界规则。可标注 persistence 为 durable 或 transient（短暂动作）。伏笔回收沿用既有实体及字段，value 为 resolved。不得把角色推测当事实。无重要变化返回 []。",context:JSON.stringify({references:context,confirmedState:snapshot,protectedRules:rules,chapter})});
+ return {chapter,events:unpackEvents(raw,chapter,history,rules),expectedRevision:revision};
 }
 export interface StageJournal {
  read(name:string):unknown;
@@ -88,6 +106,6 @@ export function makeChapterPipeline(provider:ModelProvider,history:readonly Narr
   }
   return {chapter,review,report};
  }))
- .addNode("extractEvents",s=>once("extract",async()=>{const candidate=await prepareCandidate(provider,s.chapter,s.revision,s.context);return {candidate,findings:auditCandidate(candidate,history,config.minChars,config.maxChars,rules)};}))
+ .addNode("extractEvents",s=>once("extract",async()=>{const candidate=await prepareCandidate(provider,s.chapter,s.revision,s.context,history,rules);return {candidate,findings:auditCandidate(candidate,history,config.minChars,config.maxChars,rules)};}))
  .addEdge(START,"compileContext").addEdge("compileContext","planChapter").addEdge("planChapter","writeChapter").addEdge("writeChapter","reviewChapter").addEdge("reviewChapter","repairChapter").addEdge("repairChapter","extractEvents").addEdge("extractEvents",END).compile();
 }
