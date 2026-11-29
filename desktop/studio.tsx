@@ -43,7 +43,7 @@ type StudioData = {
 type Impact = {chapter: number; affected: number[]; review: number[]};
 type AssistantData = Pick<
   StudioData,
-  "revision" | "messages" | "copilotTrace" | "writingTask" | "proposals" | "documents"
+  "revision" | "messages" | "copilotTrace" | "writingTask" | "proposals" | "documents" | "chapters" | "entities"
 >;
 export interface StudioApi {
   studioStatus(): Promise<StudioData>;
@@ -539,7 +539,7 @@ function CopilotPanel({
               }
             }}
           />
-          <div className="composerReferences">{data.documents.length>0&&<select aria-label="引用设定文档" value="" disabled={disabled} onChange={ev=>{if(ev.target.value)controls.onMessageChange(controls.message+" @"+ev.target.value+" ");}}><option value="">＋ 引用文档</option>{data.documents.map(d=><option key={d.id} value={d.title}>{d.title}</option>)}</select>}<small>Ctrl + Enter 发送</small></div>
+          <div className="composerReferences">{(data.documents.length+data.chapters.length+data.entities.length)>0&&<select aria-label="引用设定文档" value="" disabled={disabled} onChange={ev=>{if(ev.target.value)controls.onMessageChange(controls.message+" @"+ev.target.value+" ");}}><option value="">＋ 添加引用</option><optgroup label="设定文档">{data.documents.map(d=><option key={d.id} value={d.title}>{d.title}</option>)}</optgroup><optgroup label="正式章节">{data.chapters.map(c=><option key={c.number} value={"第"+c.number+"章 "+c.title}>第{c.number}章 {c.title}</option>)}</optgroup><optgroup label="人物与实体">{data.entities.map(e=><option key={e.id} value={e.id}>{e.id}</option>)}</optgroup></select>}<small>Ctrl + Enter 发送</small></div>
           <div className="composerActions">
             {controls.models.length > 0 ? (
               <select
@@ -661,7 +661,7 @@ function TimelinePanel({
 }) {
   const {confirmAction} = usePrompts();
   const [graph, setGraph] = useState(data.graph),
-    [pointId, setPointId] = useState(""),
+    [pointId, setPointId] = useState(data.graph.points[0]?.id??""),
     [placeName, setPlaceName] = useState(""),
     [rangeStart, setRangeStart] = useState(1),
     [rangeEnd, setRangeEnd] = useState(Math.min(5, Math.max(1, data.chapters.length)));

@@ -170,6 +170,13 @@ test(
             await page
                 .getByRole("button", { name: "第1章", exact: true })
                 .waitFor();
+            await page.locator(".canonRow").first().click({button:"right"});
+            await page.getByRole("menu").waitFor();
+            await shot(page,"16-chapter-context-menu");
+            await page.getByRole("menuitem",{name:"在分屏中对照打开",exact:true}).click();
+            await page.locator(".pinnedReference").waitFor();
+            await shot(page,"02-split-reference");
+            await page.getByRole("button",{name:"取消钉选",exact:true}).click();
             await closeTracked(app);
             app = await launch();
             page = await trackedPage(app);

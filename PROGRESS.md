@@ -37,3 +37,5 @@ First incremental implementation. See `docs/FIGMA_UI_HANDOFF.md` for verified so
 - Figma UI redesign second increment: grouped Story Bible and history navigation; source-aware split reading; local rewrite review; in-chat proposal cards, Inspector evidence table, actual character and memory details, and three-stage atomic revision with validated payload. CI installs Noto CJK for Chinese screenshots. See docs/FIGMA_UI_HANDOFF.md for remaining design gaps.
 
 - UI redesign continuation: full-height six-section settings, safe chapter/branch/project archive workflows, seven context-menu surfaces, unified Inspector and proposal review, named Electron visual screenshots and portable-only CI artifact on `feat/figma-ui-redesign`. Main/release untouched. See `docs/FIGMA_UI_HANDOFF.md` for design mapping and limitations.
+
+- Figma UI handoff: consolidated workspace layouts, real references, pinyin/initial command matching, named Electron screenshots, portable-only CI artifact. See docs/FIGMA_UI_HANDOFF.md for implementation and verification scope.

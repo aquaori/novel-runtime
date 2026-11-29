@@ -181,7 +181,7 @@ if(instance)app.whenReady().then(async()=>{
    revision:store.revision(),messages:store.copilotMessages(),
    copilotTrace:JSON.parse(store.getSetting("copilot-trace")??"[]"),
    writingTask:JSON.parse(store.getSetting("copilot-writing-task")??"null"),
-   proposals:store.pendingProposals(),documents:store.documentList()
+   proposals:store.pendingProposals(),documents:store.documentList(),chapters:store.chapterList(),entities:store.entities()
   };
  }
  snapshotHandler("novel:assistantStatus",assistantStatus);

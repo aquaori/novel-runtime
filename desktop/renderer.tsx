@@ -592,7 +592,7 @@ function App() {
     });
   }
   function saveActiveChapter() {
-    if (!allowSave || !status) return;
+    if (!allowSave || !status || blockingFindings) return;
     const source = selected;
     void run(async () => {
       const pendingEvents=selected?historyEvidence?.events.length:result?.candidate.events.length;
@@ -1028,13 +1028,13 @@ function App() {
                 <span>版本</span>
               </button>
             )}
-            <button className="primary saveChapter" aria-label="保存章节" disabled={!allowSave} onClick={saveActiveChapter}>
+            <button className="primary saveChapter" aria-label="保存章节" disabled={!allowSave||blockingFindings} onClick={saveActiveChapter}>
               <Icon name="check" size={16} />
               {selected?"保存新版本":"审核并保存为正式章节"}
             </button>
           </div>
         </header>
-        {selected&&chapterChanged&&<div className="canonChangeBar"><Icon name="history" size={20}/><div><b>正式章节有未提交的修改</b><small>已入库版本保持不变，重新核对后保存新版本。</small></div><button disabled={busy} onClick={()=>void run(async()=>{if(await confirmAction("放弃对本章的未提交修改？")){setChapterEdits(old=>{const next={...old};delete next[selected.number];return next});setHistoryEvidence(null);}})}>放弃修改</button><button disabled={busy} onClick={()=>showDesk("review")}>重新核对</button><button className="primary" disabled={!allowSave} onClick={saveActiveChapter}>保存新版本</button></div>}
+        {selected&&chapterChanged&&<div className="canonChangeBar"><Icon name="history" size={20}/><div><b>正式章节有未提交的修改</b><small>已入库版本保持不变，重新核对后保存新版本。</small></div><button disabled={busy} onClick={()=>void run(async()=>{if(await confirmAction("放弃对本章的未提交修改？")){setChapterEdits(old=>{const next={...old};delete next[selected.number];return next});setHistoryEvidence(null);}})}>放弃修改</button><button disabled={busy} onClick={()=>showDesk("review")}>重新核对</button><button className="primary" disabled={!allowSave||blockingFindings} onClick={saveActiveChapter}>保存新版本</button></div>}
         <div className="editorSplit">{referenceView&&<aside className="pinnedReference" style={{width:referenceWidth}}><header><Icon name="book" size={16}/><b>钉选参考</b><button className="iconButton" aria-label="取消钉选" onClick={()=>setReferenceView(null)}><Icon name="close" size={15}/></button></header><h2>{referenceView.title}</h2><small>{referenceView.detail}</small><div className="referenceText">{referenceView.body}</div></aside>}{referenceView&&<div className="referenceResize" role="separator" aria-orientation="vertical" aria-label="调整分屏参考宽度" tabIndex={0} onPointerDown={ev=>{ev.currentTarget.setPointerCapture(ev.pointerId);ev.preventDefault()}} onPointerMove={ev=>{if(ev.currentTarget.hasPointerCapture(ev.pointerId))setReferenceWidth(w=>Math.max(190,Math.min(480,w+ev.movementX)))}} onKeyDown={ev=>{if(ev.key==="ArrowLeft"||ev.key==="ArrowRight"){ev.preventDefault();setReferenceWidth(w=>Math.max(190,Math.min(480,w+(ev.key==="ArrowRight"?16:-16))))}}}/>}
         <div className="manuscriptScroll">
           {!!status?.historyReview.length && (

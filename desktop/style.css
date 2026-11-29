@@ -2631,3 +2631,15 @@ details[open] > summary::after {
 
 .binderActions{display:grid;grid-template-columns:minmax(0,1fr) 32px 32px 32px;gap:5px}.binderActions button{padding:0;min-width:0}.binderActions button[aria-pressed=true]{color:var(--accent-ink);background:var(--accent-soft);border-color:var(--accent-border)}.volumeLabel small{margin-left:auto;font-size:10px;color:var(--ink-3)}.entityDocument{border:1px solid var(--border-hairline);border-radius:8px;padding:12px;background:var(--bg-subtle);max-height:280px;overflow:auto}.entityDocument h4{margin:0 0 8px}.entityStates{display:grid;gap:8px}.entityStates article{padding:10px;border:1px solid var(--border-hairline);border-radius:7px;display:grid;gap:5px}.entityStates article small{color:var(--ink-3)}.entityStates article p{margin:0;font-size:12px}.studioCard[hidden]{display:none!important}
 @media(min-width:1400px){.workspaceMain[data-page="history"] .revisionWorkspace{display:grid;grid-template-columns:minmax(0,1fr) 306px}.workspaceMain[data-page="history"] .revisionWorkspace>.studioList{grid-column:2;grid-row:1;width:auto;border-left:1px solid var(--border-hairline);border-right:0}.workspaceMain[data-page="history"] .revisionWorkspace>.studioPane{grid-column:1;grid-row:1;min-width:0}}
+
+/* Handoff geometry at the reference desktop viewport. */
+@media(min-width:1400px){
+.workspaceBody.grouped .studioSplit{grid-template-columns:360px minmax(0,1fr);gap:16px;padding:14px 20px 20px;box-sizing:border-box}
+.workspaceMain[data-page="meta"] .studioSplit{grid-template-columns:356px minmax(0,1fr)}
+.workspaceMain[data-page="memory"] .studioSplit{grid-template-columns:376px minmax(0,1fr)}
+.workspaceMain[data-page="timeline"] .studioSplit{grid-template-columns:minmax(0,58fr) minmax(0,42fr)}
+.workspaceMain[data-page="history"] .revisionWorkspace{grid-template-columns:minmax(0,1fr) 306px}
+.workspaceBody.grouped .studioSplit>.studioList{width:auto;min-width:0;border:1px solid var(--border-hairline);border-radius:10px;background:var(--bg-surface);padding:16px;box-shadow:var(--shadow-xs)}
+.workspaceBody.grouped .studioSplit>.studioPane{padding:0;background:transparent}
+.workspaceBody.grouped .studioSplit>.outlineEditor{background:var(--bg-surface);border:1px solid var(--border-hairline);border-radius:10px;padding:18px}
+}
