@@ -1,4 +1,4 @@
-import {DatabaseSync} from "node:sqlite";
+import {DatabaseSync,backup} from "node:sqlite";
 import {existsSync,lstatSync,mkdirSync,readdirSync,readFileSync,writeFileSync,renameSync,rmSync} from "node:fs";
 import {join,dirname} from "node:path";
 import {randomUUID} from "node:crypto";
@@ -15,9 +15,9 @@ export function atomicText(path:string,text:string){
  const tmp=path+".tmp-"+randomUUID();
  try{writeFileSync(tmp,text,{mode:0o600,flag:"wx"});renameSync(tmp,path);}finally{rmSync(tmp,{force:true});}
 }
-// SQLite VACUUM INTO produces a consistent standalone snapshot, including committed WAL data.
+// SQLite online backup preserves the physical database, including committed WAL data and row order.
 // Only recognized project DBs and titles are copied. No account vault or arbitrary paths.
-export function snapshotProjects(root:string,version:string,target:string,workspace:Workspace):string|undefined{
+export async function snapshotProjects(root:string,version:string,target:string,workspace:Workspace):Promise<string|undefined>{
  const files:string[]=[];
  function addProject(prefix:string){
   const folder=join(root,prefix);
@@ -38,7 +38,7 @@ export function snapshotProjects(root:string,version:string,target:string,worksp
  try{
   for(const rel of files){
    const output=join(tmp,rel);mkdirSync(dirname(output),{recursive:true,mode:0o700});
-   const db=new DatabaseSync(join(root,rel),{readOnly:true});try{db.prepare("VACUUM INTO ?").run(output);}finally{db.close();}
+   const db=new DatabaseSync(join(root,rel),{readOnly:true});try{await backup(db,output);}finally{db.close();}
    const copy=new DatabaseSync(output,{readOnly:true});try{const rows=copy.prepare("PRAGMA quick_check").all();if(rows.length!==1||Object.values(rows[0])[0]!=="ok")throw Error("Backup database verification failed");}finally{copy.close();}
   }
   for(const prefix of new Set(files.filter(f=>f.endsWith("novel.sqlite")).map(f=>dirname(f)))){

@@ -78,13 +78,13 @@ function accountId(){return demo?"demo":session?.clientId;}
 if(demo){const demoRoot=process.env.NOVEL_RUNTIME_TEST_DIR??join(app.getPath("appData"),"Novel Runtime Demo");app.setPath("userData",demoRoot);}
 const instance=app.requestSingleInstanceLock();
 if(!instance)app.quit();
-if(instance)app.whenReady().then(()=>{
+if(instance)app.whenReady().then(async()=>{
  root=app.getPath("userData");mkdirSync(root,{recursive:true,mode:0o700});library=new ProjectLibrary(root);
  const currentVersion=app.getVersion(),versionFile=join(root,"last-app-version");
  let previousVersion="unknown";try{previousVersion=readFileSync(versionFile,"utf8").trim();}catch{}
  let workspace={project:"legacy",branch:"main"};
  try{workspace=parseWorkspace(JSON.parse(readFileSync(join(root,"workspace.json"),"utf8")));}catch{}
- if(!demo&&previousVersion!==currentVersion)snapshotProjects(root,previousVersion,currentVersion,workspace);
+ if(!demo&&previousVersion!==currentVersion)await snapshotProjects(root,previousVersion,currentVersion,workspace);
  try{openProject(workspace.project);if(workspace.branch!=="main"&&branchList().includes(workspace.branch))openBranch(workspace.branch);}catch{openProject("legacy");}
  if(!demo)atomicText(versionFile,currentVersion);
  const hp=join(root,"host-id");if(existsSync(hp))hostId=readFileSync(hp,"utf8");else{hostId=makeHostId();writeFileSync(hp,hostId,{mode:0o600});}
@@ -107,9 +107,9 @@ if(instance)app.whenReady().then(()=>{
   if(a?.approved!==true||a.project!==project||a.branch!==branch||a.revision!==store.revision())throw Error("Save the current workspace and retry");
   installing=true;
   try{
-   const result=await updates!.install(()=>{
+   const result=await updates!.install(async()=>{
     const state={project,branch};
-    const path=snapshotProjects(root,app.getVersion(),updates!.get().target??"unknown",state);
+    const path=await snapshotProjects(root,app.getVersion(),updates!.get().target??"unknown",state);
     atomicText(join(root,"workspace.json"),JSON.stringify(state));
     return path;
    });
@@ -374,5 +374,5 @@ if(instance)app.whenReady().then(()=>{
  });
  handler("novel:export",async()=>{const r=await dialog.showSaveDialog(win,{defaultPath:"novel.md",filters:[{name:"Markdown",extensions:["md"]}]});if(r.canceled||!r.filePath)return false;writeFileSync(r.filePath,store.chapters().map(c=>"# "+c.title+"\n\n"+c.body).join("\n\n"),"utf8");return true;});
  win.loadFile(join(dir,"index.html"));
-}).catch(e=>{console.error("Application startup failed:",e instanceof Error?e.message:String(e));app.exit(1);});
+}).catch(e=>{console.error("Application startup failed:",e instanceof Error?e.message:String(e));if(!demo)dialog.showErrorBox("Novel Runtime 启动失败","无法安全打开小说工程："+(e instanceof Error?e.message:String(e))+"。原有数据库不会被自动覆盖。请检查本地备份。");app.exit(1);});
 app.on("window-all-closed",()=>{updates?.stop();controller?.abort();store?.close();app.quit();});
