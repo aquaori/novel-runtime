@@ -5,6 +5,7 @@ export interface Finding {code:string; severity:"error"|"warning"; message:strin
 export function auditCandidate(candidate:Candidate,history:readonly NarrativeEvent[],min=1500,max=2500,rules:readonly Constraint[]=[]):Finding[]{
  const out:Finding[]=[];
  const {chapter,events}=candidate;
+ if(candidate.length){min=candidate.length.min;max=candidate.length.max;}
  const n=(chapter.body.match(/\p{Script=Han}/gu)??[]).length;
  if(n<min||n>max)out.push({code:"length",severity:"warning",message:"汉字数 "+n+"，目标 "+min+"–"+max});
  const ids=new Set(history.map(e=>e.id));

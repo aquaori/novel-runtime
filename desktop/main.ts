@@ -9,6 +9,7 @@ import {defaultConfig,parseProjectConfig} from "../src/project-config.js";
 import type {NarrativeEvent} from "../src/narrative.js";
 import {NovelStore,type Candidate} from "../src/store.js";
 import {ResponsesProvider,BudgetProvider,type ModelProvider} from "../src/provider.js";
+import {resolveTaskLength} from "../src/task-length.js";
 import {prepareCandidate} from "../src/chapter-pipeline.js";
 import {startTask,runTask,assembleChapterRecords,type TaskInput} from "../src/production.js";
 import {importNovelSkill,importDeepReference} from "../src/skill-import.js";
@@ -153,7 +154,7 @@ if(instance)app.whenReady().then(()=>{
  handler("novel:constraints",a=>{store.setConstraints(a);return true;});
  handler("novel:embed",async()=>{const model=projectConfig().embeddingModel;if(!model)throw Error("Enable a local embedding model first");return store.buildEmbeddings(new OllamaEmbedding(model),controller?.signal,(n,total)=>progress("embedding "+n+"/"+total));});
  handler("novel:inspect",async a=>{
- const conf=projectConfig(),q=requireString(a.query,12000),goal=typeof a.goal==="string"?requireString(a.goal,10000):"";
+ const project=projectConfig(),q=requireString(a.query,12000),goal=typeof a.goal==="string"?requireString(a.goal,10000):"";const length=resolveTaskLength(goal,project,a.length),conf={...project,minChars:length.min,maxChars:length.max};
  const scenes=Array.isArray(a.scenes)?a.scenes.filter((x:unknown)=>sceneTypes.includes(x as Scene)):["daily"];
  const profile=chooseProfile(a.profile,scenes);
  return compileContext(assembleChapterRecords(store,q,goal,conf,await semantic(q+" "+goal)),conf.contextBudget,conf.tokenBudget,contextPolicy(profile));
@@ -196,7 +197,7 @@ if(instance)app.whenReady().then(()=>{
   const model=validateModel(a.model),goal=requireString(a.goal,10000),query=requireString(a.query,2000);
   if(!goal.trim()||!sceneTypes.includes(a.scene as Scene))throw new Error("Invalid chapter task");
   if(store.loadDraft("current"))throw new Error("Confirm or discard the existing draft before starting a new task");
-  chooseProfile(a.profile,[a.scene]);const p=provider(model);const vectors=await semantic(query+" "+goal);const id=startTask(store,{model,goal,query,scene:a.scene,extraScenes:Array.isArray(a.extraScenes)?a.extraScenes.filter((x:unknown)=>sceneTypes.includes(x as Scene)).slice(0,3):[],title:requireString(a.title,500),accountId:accountId(),profile:a.profile===undefined?"standard":a.profile,verifySemantics:a.verifySemantics===true,extractGraph:a.extractGraph===true},modules,vectors);
+  chooseProfile(a.profile,[a.scene]);const p=provider(model);const vectors=await semantic(query+" "+goal);const id=startTask(store,{model,goal,query,scene:a.scene,extraScenes:Array.isArray(a.extraScenes)?a.extraScenes.filter((x:unknown)=>sceneTypes.includes(x as Scene)).slice(0,3):[],title:requireString(a.title,500),accountId:accountId(),profile:a.profile===undefined?"standard":a.profile,verifySemantics:a.verifySemantics===true,extractGraph:a.extractGraph===true,length:a.length},modules,vectors);
   return runTask(store,id,p,progress);
  });
  handler("novel:resume",async()=>{
@@ -270,7 +271,7 @@ if(instance)app.whenReady().then(()=>{
   progress("review");
   const review=await p.generate({instructions:structuredReviewPrompt,context:JSON.stringify({references:compiled.text,chapter})});
   progress("extract");
-  const c={...await prepareCandidate(p,chapter,store.revision(),compiled.text,store.events(),store.constraints()),review,included:compiled.included,trace:compiled.trace,estimatedTokens:compiled.estimatedTokens,report:parseReview(review,chapter.body)};
+  const c={...await prepareCandidate(p,chapter,store.revision(),compiled.text,store.events(),store.constraints()),length:old.length,review,included:compiled.included,trace:compiled.trace,estimatedTokens:compiled.estimatedTokens,report:parseReview(review,chapter.body)};
   store.saveDraft("current",c);return {candidate:c,review,included:compiled.included,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints())};
  });
  handler("novel:revise",async a=>{
@@ -289,7 +290,7 @@ if(instance)app.whenReady().then(()=>{
  progress("review");
  const review=await p.generate({instructions:structuredReviewPrompt,context:JSON.stringify({context,body:revised})});
  progress("extract");
- const c={...await prepareCandidate(p,{...old.chapter,title,body:revised},old.expectedRevision,context,store.events(),store.constraints()),review,report:parseReview(review,revised)};
+ const c={...await prepareCandidate(p,{...old.chapter,title,body:revised},old.expectedRevision,context,store.events(),store.constraints()),length:old.length,review,report:parseReview(review,revised)};
  store.saveDraft("current",c);return {candidate:c,review,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints())};
  });
  handler("novel:quickEdit",async a=>{const body=requireString(a.body),title=requireString(a.title,500),selection=requireString(a.selection,10000),feedback=requireString(a.feedback,10000),cfg=projectConfig();const records=assembleChapterRecords(store,requireString(a.query,2000),feedback,cfg);const context=compileContext(records,cfg.contextBudget,cfg.tokenBudget,contextPolicy("quick")).text;progress("quick-edit");const revised=await targetedRevision(new BudgetProvider(provider(validateModel(a.model)),cfg.requestBudget??48000),body,selection,feedback,context);store.saveWorkingCopy(title,revised,store.chapterCount()+1);return revised;});

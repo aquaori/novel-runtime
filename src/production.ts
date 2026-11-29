@@ -12,17 +12,19 @@ import {currentPlan} from "./planner.js";
 import {storyContext} from "./story-graph.js";
 import {memoryRecords} from "./memory.js";
 import {chooseProfile,type WorkflowChoice,type WorkflowProfile} from "./adaptive.js";
+import {resolveTaskLength,type TaskLength} from "./task-length.js";
 import {defaultConfig,parseProjectConfig,type ProjectConfig} from "./project-config.js";
-export interface TaskInput {model:string;goal:string;query:string;scene:Scene;extraScenes?:Scene[];title:string;accountId?:string;profile?:WorkflowChoice;verifySemantics?:boolean;extractGraph?:boolean;}
+export interface TaskInput {model:string;goal:string;query:string;scene:Scene;extraScenes?:Scene[];title:string;accountId?:string;profile?:WorkflowChoice;verifySemantics?:boolean;extractGraph?:boolean;length?:TaskLength;}
 interface FrozenTask extends TaskInput {revision:number;number:number;records:ContextRecord[];modules:SkillModule[];config:ProjectConfig;resolvedProfile?:WorkflowProfile;}
 export function startTask(store:NovelStore,input:TaskInput,modules=baseline,semantic:ContextRecord[]=[]){
  if(store.pendingHistoryReview().length)throw Error("Review affected historical chapters before continuing");
  const active=store.getSetting("current-job"),prior=active?store.job(active):undefined;
  if(prior&&["pending","running","failed","awaiting_approval"].includes(prior.status))throw new Error("Resume or discard the current task first");
  const id=randomUUID(),raw=store.getSetting("project-config");
- const config=raw?parseProjectConfig(JSON.parse(raw)):defaultConfig;
+ const project=raw?parseProjectConfig(JSON.parse(raw)):defaultConfig;
+ const length=resolveTaskLength(input.goal,project,input.length),config={...project,minChars:length.min,maxChars:length.max};
  const records=assembleChapterRecords(store,input.query,input.goal,config,semantic);
- const frozen:FrozenTask={...input,goal:input.goal+"\n本章正文目标汉字数："+config.minChars+"–"+config.maxChars,revision:store.revision(),number:store.chapterCount()+1,records,modules,config,resolvedProfile:chooseProfile(input.profile,[input.scene,...(input.extraScenes??[])])};
+ const frozen:FrozenTask={...input,length,goal:input.goal+"\n本章正文目标汉字数："+config.minChars+"–"+config.maxChars,revision:store.revision(),number:store.chapterCount()+1,records,modules,config,resolvedProfile:chooseProfile(input.profile,[input.scene,...(input.extraScenes??[])])};
  store.beginJob(id,frozen,true);
  return id;
 }
@@ -46,7 +48,7 @@ export async function runTask(store:NovelStore,id:string,provider:ModelProvider,
    const bounded=new BudgetProvider(provider,input.config.requestBudget??48000);
    const graph=makeChapterPipeline(bounded,store.events(),input.modules,{read:name=>{onStage?.(name);return store.job(id)?.stages[name];},write:(name,value)=>store.stage(id,name,value)},input.config,store.constraints(),input.resolvedProfile??"standard");
    const result=await graph.invoke({records:input.records,budget:input.config.contextBudget,scene:input.scene,extraScenes:input.extraScenes??[],goal:input.goal,chapter:{number:input.number,title:input.title,body:""},revision:input.revision});
-   let candidate:import("./store.js").Candidate={...result.candidate,review:result.review,included:result.included,trace:result.trace,estimatedTokens:result.estimatedTokens,report:result.report};
+   let candidate:import("./store.js").Candidate={...result.candidate,length:input.length??{min:input.config.minChars,max:input.config.maxChars},review:result.review,included:result.included,trace:result.trace,estimatedTokens:result.estimatedTokens,report:result.report};
    // Optional checks are independent journaled stages; never silently add model calls.
    async function once<T>(name:string,work:()=>Promise<T>):Promise<T>{
      onStage?.(name);const cached=store.job(id)?.stages[name];if(cached!==undefined)return cached as T;
