@@ -9,6 +9,9 @@ export function ManuscriptEditor({
   body,
   onChange,
   onSelection,
+  onRewrite,
+  onMark,
+  onLookup,
   disabled,
   stream,
   toolbarHost,
@@ -16,6 +19,9 @@ export function ManuscriptEditor({
   body: string;
   onChange: (body: string) => void;
   onSelection: (text: string) => void;
+  onRewrite: (text:string)=>void;
+  onMark: (text:string)=>void;
+  onLookup: (text:string)=>void;
   disabled: boolean;
   stream: string;
   toolbarHost: HTMLElement | null;
@@ -27,6 +33,7 @@ export function ManuscriptEditor({
   const source = useRef<HTMLTextAreaElement>(null),
     search = useRef<HTMLInputElement>(null);
   const applied = useRef(body);
+  const [bubble,setBubble]=useState<{text:string;left:number;top:number}|null>(null);
   const editor = useEditor({
     injectCSS: false,
     extensions: [StarterKit.configure({link: {openOnClick: false}}), Markdown],
@@ -44,6 +51,9 @@ export function ManuscriptEditor({
       const {from, to} = current.state.selection;
       const text = current.state.doc.textBetween(from, to, "\n");
       onSelection(text);
+      if(from===to||!text.trim()){setBubble(null);return;}
+      const position=current.view.coordsAtPos(from);
+      setBubble({text,left:Math.max(8,Math.min(position.left,window.innerWidth-360)),top:Math.max(50,position.top-42)});
     },
   });
   useEffect(() => {
@@ -57,6 +67,7 @@ export function ManuscriptEditor({
   useEffect(() => {
     if (searchOpen) search.current?.focus();
   }, [searchOpen]);
+  useEffect(()=>{const hide=()=>setBubble(null);window.addEventListener("scroll",hide,true);window.addEventListener("resize",hide);return()=>{window.removeEventListener("scroll",hide,true);window.removeEventListener("resize",hide);}},[]);
   const active = useEditorState({
     editor,
     selector: ({editor: current}) => ({
@@ -299,6 +310,7 @@ export function ManuscriptEditor({
   return (
     <div className="inlineEditor">
       {toolbarHost && createPortal(toolbar, toolbarHost)}
+      {bubble&&mode==="write"&&!disabled&&!stream&&createPortal(<div className="selectionBubble" style={{left:bubble.left,top:bubble.top}} role="toolbar" aria-label="选区操作" onMouseDown={ev=>ev.preventDefault()}><button aria-label="选区粗体" onClick={()=>editor?.chain().focus().toggleBold().run()}><b>B</b></button><button aria-label="选区斜体" onClick={()=>editor?.chain().focus().toggleItalic().run()}><i>I</i></button><span className="bubbleDivider"/><button onClick={()=>{onRewrite(bubble.text);setBubble(null);}}><Icon name="spark" size={14}/>AI 改写</button><button onClick={()=>{onMark(bubble.text);setBubble(null);}}>状态变更</button><button onClick={()=>{onLookup(bubble.text);setBubble(null);}}><Icon name="search" size={14}/>检索</button></div>,document.body)}
       {stream ? (
         <div className="inlineProse liveProse" aria-live="off">
           {stream}

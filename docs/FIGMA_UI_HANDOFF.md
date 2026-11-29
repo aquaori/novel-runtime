@@ -5,3 +5,11 @@ Source: user-supplied Figma export 2026-11-29, 31 screen frames and one design f
 - Not complete: precise Story Bible layouts, cross-chapter wizard, branch graph, six full settings pages, unified Copilot/Inspector contents, selection rewrite approval, seven context menu variants, all overlay and page visual checks. Chapter-specific Markdown export and safe chapter deletion require IPC; menu entries disabled. Keyboard search currently text matching, not pinyin.
 - Unspecified designs: small windows, dark theme, empty/loading/error states, real account/provider/updater controls, font availability. Existing backend contracts retained.
 - Verification: remote edits via connector. No local checkout or Electron run: local terminal tunnel unavailable, sandbox DNS blocked. CI required. No merge/release.
+
+## Second implementation increment
+- Story Bible navigation is grouped into a dedicated left column; history and branch entry share a separate group. Existing rail accessibility labels remain compatible with workflow checks.
+- The local AI rewrite dialog displays original selection and generated diff, requires explicit acceptance, and rejects stale editor snapshots. Selection actions and source reference reading are wired to existing APIs.
+- Copilot displays real pending proposals inside the conversation; document reference picker uses actual knowledge titles. Inspector state evidence table uses real prior/new values and quote matching, token bar uses actual estimates.
+- Character profile uses real entity/relationship/appearance statistics (initial placeholder if no portrait field exists); long-term memory uses real digest and chapter coverage, not invented version identifiers.
+- Atomic batch changes proceed through three real stages, and commit requires current validated payload and author approval. Existing batch test updated for the added confirmation stage.
+- Linux CI installs Noto CJK to support screenshot inspection. Reference pane retains a fixed 270px width in this increment; branch lineage, model account quota UI, exact portrait metadata, finer settings pages and screenshot-level visual parity are not finished.

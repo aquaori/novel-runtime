@@ -479,6 +479,7 @@ test(
                     .waitFor();
             }
             await studio.getByRole("button", { name: "验证完整批次" }).click();
+            await studio.getByRole("button", { name: "进入提交确认" }).click();
             await studio.getByRole("button", { name: "提交原子修订" }).click();
             await acceptPrompt(page);
             await studio

@@ -132,10 +132,8 @@ type DeskTab = "assistant" | "compose" | "review" | "reference";
 type WorkspacePage = "manuscript" | "knowledge" | "lab" | StudioPage;
 const workspaces: {page: WorkspacePage; label: string; icon: IconName}[] = [
   {page: "manuscript", label: "稿件", icon: "pen"},
-  {page: "plan", label: "大纲规划", icon: "outline"},
-  {page: "timeline", label: "叙事图谱", icon: "graph"},
-  {page: "history", label: "版本历史", icon: "history"},
   {page: "knowledge", label: "知识库", icon: "archive"},
+  {page: "history", label: "版本历史", icon: "history"},
 ];
 const workspaceGroups = [
   [
@@ -143,9 +141,11 @@ const workspaceGroups = [
     {page: "batch", label: "跨章修订"},
   ],
   [
-    {page: "knowledge", label: "知识文档"},
-    {page: "meta", label: "人物与规则"},
-    {page: "memory", label: "历史记忆"},
+    {page: "knowledge", label: "世界观与设定"},
+    {page: "plan", label: "大纲规划"},
+    {page: "meta", label: "人物与实体"},
+    {page: "timeline", label: "叙事图谱"},
+    {page: "memory", label: "长程记忆"},
   ],
 ] satisfies {page: WorkspacePage; label: string}[][];
 
@@ -187,6 +187,8 @@ function App() {
   const [closedVolumes,setClosedVolumes]=useState<number[]>([]);
   const [settingsSection,setSettingsSection]=useState<"account"|"skill"|"test">("account");
   const [toast,setToast]=useState("");
+  const [rewrite,setRewrite]=useState<{scope:string;chapter:Chapter;selection:string;instruction:string;next?:string}|null>(null);
+  const referenceWidth=270;
   const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 960),
     [shelfOpen, setShelfOpen] = useState(false),
     [shelfCollapsed, setShelfCollapsed] = useState(false);
@@ -513,7 +515,7 @@ function App() {
     setAssistantMessage("");
     setChapterEdits({});
     setHistoryEvidence(null);
-    setTabs([]);setReferenceView(null);setClosedVolumes([]);setMenu(null);
+    setTabs([]);setReferenceView(null);setClosedVolumes([]);setMenu(null);setRewrite(null);
   }, [status?.project, status?.branch]);
   function showDesk(tab: typeof deskTab) {
     setDeskTab(tab);
@@ -542,6 +544,19 @@ function App() {
       if (change.body !== undefined) setBody(change.body);
       setSaved("待保存");
     }
+  }
+  function beginRewrite(text=selection) {
+    if(busy||!activeChapter.body.trim())return;
+    setRewrite({scope,chapter:{...activeChapter},selection:text||activeChapter.body,instruction:feedback});
+  }
+  const rewriteCurrent=!!rewrite&&rewrite.scope===scope&&rewrite.chapter.number===activeChapter.number&&rewrite.chapter.title===activeChapter.title&&rewrite.chapter.body===activeChapter.body;
+  async function pinDocument(documentId:string){
+    const currentScope=scope;
+    await run(async()=>{
+      const doc=await api.readDocument(documentId);
+      if(!(await changeWorkspace("manuscript"))||currentScope!==scope)return;
+      setReferenceView({title:doc.title,detail:"故事圣经 · 只读参考",body:doc.body});
+    });
   }
   function saveActiveChapter() {
     if (!allowSave || !status) return;
@@ -576,7 +591,7 @@ function App() {
   }
   async function openChapter(number: number, replacement?: Chapter) {
     if (busy || !(await changeWorkspace("manuscript"))) return;
-    void run(async () => {
+    await run(async () => {
       if (
         replacement &&
         chapterEdits[number] &&
@@ -719,7 +734,7 @@ function App() {
         </div>
         <div className="headerBreadcrumb"><Icon name="chevron" size={12}/>{manuscriptActive?"写作工作台":workspaceTitle}{manuscriptActive&&<><Icon name="chevron" size={12}/>第 {chapterNumber} 章</>}</div>
         <div className="appActions">
-          {manuscriptActive&&<><div className="headerModes"><button className="current" onClick={()=>void openDraft()}><Icon name="pen" size={14}/>写作</button><button onClick={()=>openWorkspace("plan")}>大纲</button><button onClick={()=>showDesk("reference")}>资料</button></div><button className="quiet titleHistory" onClick={()=>openWorkspace("history",selected?.number)}><Icon name="history" size={16}/>历史记录</button><button className="quiet headerSave" disabled={busy||!status} onClick={()=>{if(selected)showDesk("review");else void saveWorking().then(()=>setToast("草稿已保存到本地")).catch(e=>setError(String(e)));}}><Icon name="check" size={15}/>{selected?(chapterChanged?"待提交修改":"已保存正式章"):(saved==="待保存"?"保存草稿":"已保存草稿")}</button></>}
+          {manuscriptActive&&<><div className="headerModes"><button className="current" onClick={()=>void openDraft()}><Icon name="pen" size={14}/>写作</button><button onClick={()=>openWorkspace("plan")}>大纲</button><button onClick={()=>{document.querySelector<HTMLButtonElement>('.viewChoices button:last-child')?.click();}}>预览</button></div><button className="quiet titleHistory" onClick={()=>openWorkspace("history",selected?.number)}><Icon name="history" size={16}/>历史记录</button><button className="quiet headerSave" disabled={busy||!status} onClick={()=>{if(selected)showDesk("review");else void saveWorking().then(()=>setToast("草稿已保存到本地")).catch(e=>setError(String(e)));}}><Icon name="check" size={15}/>{selected?(chapterChanged?"待提交修改":"已保存正式章"):(saved==="待保存"?"保存草稿":"已保存草稿")}</button></>}
           {manuscriptActive && (
             <>
               <button
@@ -878,7 +893,7 @@ function App() {
             </label>
             <div className="binderActions"><button className="primary" disabled={busy||!status} onClick={()=>void newChapter()}><Icon name="plus" size={15}/>新建</button><button aria-label="分卷管理" title="分卷管理" onClick={()=>openWorkspace("meta")}><Icon name="archive" size={16}/></button></div>
             <div className="binderBook"><Icon name="book" size={16}/><b>{bookTitle}</b><small>{totalChars.toLocaleString()} 字</small></div>
-            <div className="binderLinks"><button onClick={()=>openWorkspace("plan")}><Icon name="outline" size={15}/>章节大纲</button><button onClick={()=>openWorkspace("meta")}><Icon name="graph" size={15}/>人物与规则</button><button onClick={()=>openWorkspace("knowledge")}><Icon name="archive" size={15}/>世界设定</button></div>
+            <div className="binderLinks"><button aria-label="大纲规划" onClick={()=>openWorkspace("plan")}><Icon name="outline" size={15}/>章节大纲</button><button onClick={()=>openWorkspace("meta")}><Icon name="graph" size={15}/>人物与规则</button><button onClick={()=>openWorkspace("knowledge")}><Icon name="archive" size={15}/>世界设定</button></div>
             <div className="chapterList"><div className="binderSectionLabel">当前草稿</div>
               <button
                 className={"chapterRow" + (manuscriptActive && !selected ? " current" : "")}
@@ -955,7 +970,7 @@ function App() {
           </div>
         </header>
         {selected&&chapterChanged&&<div className="canonChangeBar"><Icon name="history" size={20}/><div><b>正式章节有未提交的修改</b><small>已入库版本保持不变，重新核对后保存新版本。</small></div><button disabled={busy} onClick={()=>void run(async()=>{if(await confirmAction("放弃对本章的未提交修改？")){setChapterEdits(old=>{const next={...old};delete next[selected.number];return next});setHistoryEvidence(null);}})}>放弃修改</button><button disabled={busy} onClick={()=>showDesk("review")}>重新核对</button><button className="primary" disabled={!allowSave} onClick={saveActiveChapter}>保存新版本</button></div>}
-        <div className="editorSplit">{referenceView&&<aside className="pinnedReference"><header><Icon name="book" size={16}/><b>钉选参考</b><button className="iconButton" aria-label="取消钉选" onClick={()=>setReferenceView(null)}><Icon name="close" size={15}/></button></header><h2>{referenceView.title}</h2><small>{referenceView.detail}</small><div className="referenceText">{referenceView.body}</div></aside>}
+        <div className="editorSplit">{referenceView&&<aside className="pinnedReference" style={{width:referenceWidth}}><header><Icon name="book" size={16}/><b>钉选参考</b><button className="iconButton" aria-label="取消钉选" onClick={()=>setReferenceView(null)}><Icon name="close" size={15}/></button></header><h2>{referenceView.title}</h2><small>{referenceView.detail}</small><div className="referenceText">{referenceView.body}</div></aside>}
         <div className="manuscriptScroll">
           {!!status?.historyReview.length && (
             <div className="notice">
@@ -965,6 +980,7 @@ function App() {
               </button>
             </div>
           )}
+          <div className="workspaceContent">
           {error && !utility && !configEdit && (
             <p role="alert" className="error manuscriptAlert">
               {error.replace(/^Error invoking remote method '[^']+': Error: /, "")}
@@ -989,6 +1005,9 @@ function App() {
               toolbarHost={formatToolbar}
               onChange={(text) => updateChapter({body: text})}
               onSelection={setSelection}
+              onRewrite={beginRewrite}
+              onMark={(text)=>{setSelection(text);showDesk("review");}}
+              onLookup={(text)=>{setQuery(text);showDesk("reference");}}
               stream={!selected && busy ? stream : ""}
             />
           </article>
@@ -1302,9 +1321,7 @@ function App() {
                       feedback,
                       selection: selection || activeChapter.body,
                     });
-                    updateChapter({body: next});
-                    setSelection("");
-                    setFeedback("");
+                    setRewrite({scope,chapter:{...activeChapter},selection:selection||activeChapter.body,instruction:feedback,next});
                   })
                 }
               >
@@ -1464,15 +1481,8 @@ function App() {
                   )}
                 </details>
               )}
-              {activeDraft?.candidate.events.map((e) => (
-                <div key={e.id} className="event">
-                  <b>
-                    {e.entityId} · {e.field}
-                  </b>
-                  <p>{e.value}</p>
-                  <small>“{e.source.quote}”</small>
-                </div>
-              ))}
+              {!!(activeDraft?.candidate.events.length||historyEvidence?.events.length)&&<div className="inspectorTableScroll"><table className="inspectorEvents"><thead><tr><th>实体 / 字段</th><th>旧状态</th><th>新状态</th><th>证据</th></tr></thead><tbody>{(activeDraft?.candidate.events??historyEvidence?.events??[]).map(e=><tr key={e.id}><td><b>{e.entityId}</b><small>{e.field}</small></td><td>{e.previousValue??e.observedPreviousValue??"—"}</td><td>{e.value}</td><td><span className={activeChapter.body.includes(e.source.quote)?"draftStamp":"reviewBadge"}>{activeChapter.body.includes(e.source.quote)?"已定位":"待核对"}</span></td></tr>)}</tbody></table></div>}
+              {(activeDraft?.candidate.events??historyEvidence?.events??[]).map(e=><details key={e.id} className="inspectorEvidence"><summary>{e.entityId} · {e.field} · 原文证据</summary><p>“{e.source.quote}”</p><button onClick={()=>{setSelection(e.source.quote);beginRewrite(e.source.quote);}}>按证据改写</button></details>)}
             </section>
             <section className="deskSection">
               <h3>文学审稿</h3>
@@ -1539,7 +1549,7 @@ function App() {
           </div>
           <div hidden={deskTab !== "reference"} className="deskPage">
             <section className="deskSection">
-              <h3>检索上下文</h3>
+              <h3>检索上下文与引用证据</h3>
               {status?.embedding && (
                 <>
                   <small>
@@ -1578,10 +1588,7 @@ function App() {
               >
                 预览检索
               </button>
-              <small>
-                {result?.candidate.estimatedTokens ?? contextPreview?.estimatedTokens ?? 0} 估算
-                Tokens（仅知识上下文）
-              </small>
+              <div className="contextBudget"><div><small>Token 预算（估算）</small><b>{(result?.candidate.estimatedTokens??contextPreview?.estimatedTokens??0).toLocaleString()} / {status?.config.tokenBudget??status?.config.contextBudget??"—"}</b></div><progress aria-label="知识上下文估算 Token 使用量" max={Math.max(1,status?.config.tokenBudget??status?.config.contextBudget??1)} value={Math.min(status?.config.tokenBudget??status?.config.contextBudget??1,result?.candidate.estimatedTokens??contextPreview?.estimatedTokens??0)}/></div>
               {(contextPreview?.trace ?? result?.candidate.trace)?.slice(0, 100).map((x) => (
                 <details key={x.id}>
                   <summary>
@@ -1788,8 +1795,11 @@ function App() {
               </button>
             </div>
           </header>
+          <div className={workspaceGroup?"workspaceBody grouped":"workspaceBody"}>
           {workspaceGroup && (
             <nav className="workspaceTabs" aria-label={workspaceGroup[0]?.label}>
+              <h3>{activeNav==="knowledge"?"故事圣经":"历史与版本"}</h3>
+              <button className="workspaceSearch" onClick={()=>setPaletteOpen(true)}><Icon name="search" size={15}/>搜索条目… <kbd>Ctrl + K</kbd></button>
               {workspaceGroup.map((view) => (
                 <button
                   key={view.page}
@@ -1797,9 +1807,10 @@ function App() {
                   disabled={busy}
                   onClick={() => openWorkspace(view.page)}
                 >
-                  {view.label}
+                  <Icon name={studioViews.find(v=>v.id===view.page)?.icon??"book"} size={16}/>{view.label}
                 </button>
               ))}
+              {activeNav==="history"&&<button onClick={()=>setUtility("project")}><Icon name="branch" size={16}/>剧情分支管理</button>}
             </nav>
           )}
           {error && !utility && !configEdit && (
@@ -1983,6 +1994,7 @@ function App() {
                     必须加载
                   </label>
                   <div className="dialogActions fullField">
+                    <button disabled={busy||!status?.documents.some(doc=>doc.id===docId)} onClick={()=>void pinDocument(docId)}><Icon name="panel" size={16}/>分屏阅读</button>
                     <button
                       className="primary"
                       disabled={busy || !docDirty || !docId.trim() || !docTitle.trim() || !docBody.trim()}
@@ -2030,9 +2042,22 @@ function App() {
               </section>
             </div>
           )}
+          </div></div>
         </main>
       )}
 
+      {rewrite&&<Dialog label="AI 局部改写" className="rewriteDialog" onClose={()=>{if(!busy)setRewrite(null);}}>
+        <DialogHeader title="AI 局部改写" detail={rewrite.chapter.title+" · "+rewrite.selection.length.toLocaleString()+" 字符"} closeDisabled={busy} onClose={()=>setRewrite(null)}/>
+        <div className="rewriteBody">
+          <label>改写要求<textarea data-initial-focus value={rewrite.instruction} disabled={busy} onChange={ev=>setRewrite(old=>old?{...old,instruction:ev.target.value,next:undefined}:null)} placeholder="保留人物语气与既有设定，调整选中文字…"/></label>
+          <div className="rewriteSection"><header><Icon name="page" size={16}/>原文 · 选区</header><p>{rewrite.selection}</p></div>
+          {rewrite.next!==undefined&&<div className="rewriteSection"><header><Icon name="spark" size={16}/>修改建议 · 正文差异</header><div className="rewriteDiff">{diffLines(rewrite.chapter.body,rewrite.next).map((line,i)=><div key={i} className={line.kind}>{line.kind==="add"?"+ ":line.kind==="remove"?"− ":"  "}{line.text||" "}</div>)}</div></div>}
+          {!rewriteCurrent&&<p className="notice">正文或工程已变化，请关闭并重新生成建议。</p>}
+          {error&&<p className="error" role="alert">{error}</p>}
+          <small className="muted">接受只会修改当前编辑副本，正式史实仍须由作者审核提交。</small>
+        </div>
+        <footer className="dialogActions"><button disabled={busy} onClick={()=>setRewrite(null)}>{rewrite.next===undefined?"取消":"拒绝"}</button>{rewrite.next===undefined?<button className="primary" disabled={busy||!model||!rewrite.instruction.trim()||!rewriteCurrent||rewrite.selection.length>10000} onClick={()=>void run(async()=>{const next=await api.quickEdit({model,title:rewrite.chapter.title,body:rewrite.chapter.body,query,feedback:rewrite.instruction,selection:rewrite.selection});setRewrite(old=>old===rewrite?{...old,next}:old);})}><Icon name="spark" size={15}/>{busy?"正在改写…":"生成修改建议"}</button>:<button className="primary" disabled={busy||!rewriteCurrent} onClick={()=>{if(rewriteCurrent&&rewrite.next!==undefined){updateChapter({body:rewrite.next});setSelection("");setFeedback("");setRewrite(null);setToast("已接受改写，尚未提交正式版本");}}}>接受修改</button>}</footer>
+      </Dialog>}
       {paletteOpen&&<CommandPalette commands={commands} disabled={busy} onClose={()=>setPaletteOpen(false)}/>}
       {menu&&<ContextMenu {...menu} onClose={()=>setMenu(null)}/>}
       {toast&&<div className="nrToast" role="status"><Icon name="check" size={20}/><span>{toast}</span><button className="iconButton" aria-label="关闭通知" onClick={()=>setToast("")}><Icon name="close" size={14}/></button></div>}
