@@ -14,8 +14,9 @@ export const labSuites=["offline","connection","harness","memory","consistency",
 export type LabSuite=typeof labSuites[number];
 export interface LabConfig {suites:LabSuite[];maxCalls:number;model:string;includeImportedSkill:boolean;}
 export interface LabCase {id:string;suite:LabSuite;status:"pass"|"fail"|"skip"|"blocked";ms:number;calls:number;detail:string;data?:unknown;}
-export interface LabRequest {caseId:string;stage:string;ms:number;estimatedInput:number;outputChars?:number;status:"ok"|"error";usage?:Usage;error?:string;}
+export interface LabRequest {caseId:string;stage:string;ms:number;estimatedInput:number;outputChars?:number;status:"ok"|"error";usage?:Usage;error?:string;outputPreview?:string;}
 export interface LabReport {format:"novel-runtime/lab-v1";id:string;started:string;finished?:string;mode:"offline"|"mock"|"live";model:string;config:LabConfig;calls:number;cases:LabCase[];requests:LabRequest[];samples:{id:string;body:string}[];mapping:{id:string;task:string;mode:BenchMode}[];status:"running"|"completed"|"cancelled";platform:string;version:string;}
+export function labMaxCalls(suites:LabSuite[]){return suites.reduce((n,s)=>n+({offline:0,connection:1,harness:6,memory:1,consistency:2,recovery:2,benchmark:18}[s]),0);}
 export function parseLabConfig(raw:unknown):LabConfig {
  if(!raw||typeof raw!=="object")throw Error("Invalid lab options");
  const x=raw as LabConfig;
@@ -52,31 +53,33 @@ function localProvider():ModelProvider{return {async generate(req){
  if(req.instructions.includes("拟定"))return "回到渡口，等待天亮。";
  return "阿澄回到渡口。";
 }};}
-export interface LabOptions {config:LabConfig;mode:LabReport["mode"];provider?:ModelProvider;modules?:SkillModule[];signal?:AbortSignal;version:string;onUpdate?:(report:LabReport)=>void;onCase?:(id:string)=>void;}
+export interface LabOptions {config:LabConfig;mode:LabReport["mode"];provider?:ModelProvider;providerFactory?:(usage:(u:Usage,tag?:string)=>void)=>ModelProvider;modules?:SkillModule[];signal?:AbortSignal;version:string;onUpdate?:(report:LabReport)=>void;onCase?:(id:string)=>void;}
 export async function runLab(opts:LabOptions){
  const config=parseLabConfig(opts.config);
  const report:LabReport={format:"novel-runtime/lab-v1",id:randomUUID(),started:new Date().toISOString(),mode:opts.mode,model:config.model,config,calls:0,cases:[],requests:[],samples:[],mapping:[],status:"running",platform:process.platform+" "+process.arch,version:opts.version};
  const update=()=>opts.onUpdate?.(report);let stopped=false,current="";
+ const provider=opts.providerFactory?.((usage,tag)=>{const i=Number(tag?.replace(/^lab:/,""));if(Number.isSafeInteger(i)&&report.requests[i])report.requests[i].usage=usage;})??opts.provider;
+ let failureSnapshot:unknown;
  const requestProvider:ModelProvider={async generate(req:GenerateRequest){
   opts.signal?.throwIfAborted();
-  if(!opts.provider||report.calls>=config.maxCalls||stopped)throw Error("Lab request budget exhausted");
+  if(!provider||report.calls>=config.maxCalls||stopped)throw Error("Lab request budget exhausted");
   const t=Date.now(),entry:LabRequest={caseId:current,stage:req.usageTag??"model",ms:0,estimatedInput:estimateTokens(req.instructions)+estimateTokens(req.context)+64,status:"error"};
-  report.calls++;report.requests.push(entry);update();
-  try{const out=await opts.provider.generate({...req,signal:opts.signal??req.signal});entry.status="ok";entry.outputChars=out.length;return out;}
+  const tag="lab:"+report.requests.length;report.calls++;report.requests.push(entry);update();
+  try{const out=await provider.generate({...req,usageTag:tag,signal:opts.signal??req.signal});entry.status="ok";entry.outputChars=out.length;entry.outputPreview=out.slice(0,16000);return out;}
   catch(e){entry.error=safeError(e);if(["quota-or-rate-limit","authorization","cancelled"].includes(entry.error))stopped=true;throw e;}
   finally{entry.ms=Date.now()-t;update();}
  }};
  const bounded=new BudgetProvider(requestProvider,48000);
  async function test(id:string,suite:LabSuite,cost:number,fn:()=>Promise<unknown>|unknown){
   if(!config.suites.includes(suite))return;
-  current=id;opts.onCase?.(id);const start=Date.now(),before=report.calls;
+  current=id;failureSnapshot=undefined;opts.onCase?.(id);const start=Date.now(),before=report.calls;
   let row:LabCase={id,suite,status:"pass",ms:0,calls:0,detail:"assertions passed"};
   if(opts.signal?.aborted||cost&&stopped)row={...row,status:"blocked",detail:opts.signal?.aborted?"cancelled":"provider unavailable"};
   else if(cost>config.maxCalls-report.calls)row={...row,status:"skip",detail:"insufficient remaining request budget"};
-  else try{row.data=await fn();}catch(e){const error=safeError(e);row={...row,status:opts.signal?.aborted||stopped?"blocked":"fail",detail:error};}
+  else try{row.data=await fn();}catch(e){const error=safeError(e);row={...row,status:opts.signal?.aborted||stopped?"blocked":"fail",detail:error,data:failureSnapshot};}
   row.ms=Date.now()-start;row.calls=report.calls-before;report.cases.push(row);update();
  }
- async function dbCase<T>(fn:(db:NovelStore)=>Promise<T>|T){const db=new NovelStore(":memory:");try{return await fn(db);}finally{db.close();}}
+ async function dbCase<T>(fn:(db:NovelStore)=>Promise<T>|T){const db=new NovelStore(":memory:");try{return await fn(db);}catch(e){try{failureSnapshot=db.archiveRows();}catch{}throw e;}finally{db.close();}}
  update();
  await test("offline-retrieval","offline",0,()=>dbCase(db=>{fixture(db);const c=compileContext(db.context("青铜钥匙 守桥人",2,true),16000,8000);check(c.text.includes("冬至夜将青铜钥匙交给守桥人"),"distant clue missing");check(!c.text.includes("废弃口令"),"rejected knowledge leaked");return {included:c.included,trace:c.trace,estimatedTokens:c.estimatedTokens};}));
  await test("offline-state-transaction","offline",0,()=>dbCase(db=>{fixture(db,12);const c:Candidate={chapter:{number:13,title:"错误",body:"阿澄拿出银剑。"},expectedRevision:db.revision(),events:[{id:"e",chapter:13,entityId:"阿澄",field:"weapon",value:"持有",source:{chapterId:"13",quote:"拿出银剑"},status:"draft"}]};check(auditCandidate(c,db.events(),1,100,db.constraints()).some(x=>x.code==="rule:lost-sword"),"lost weapon rule missed");db.saveDraft("current",c);const rev=db.revision();expectedFailure(()=>db.commit("current",true));check(db.chapterCount()===12&&db.revision()===rev,"failed commit mutated canon");return {revision:rev};}));
@@ -91,7 +94,7 @@ export async function runLab(opts:LabOptions){
  await test("live-semantic-positive","consistency",1,async()=>{const records=[{id:"rule",source:"fixture",text:"银剑已永久销毁且无法修复。",required:true,score:1}];const candidate:Candidate={chapter:{number:1,title:"冲突",body:"阿澄拿出完好的原来那把银剑。"},events:[],expectedRevision:0};const r=await semanticAudit(bounded,candidate,records);check(r.conflicts.some(x=>x.referenceId==="rule"),"known contradiction missed");return r;});
  await test("live-semantic-negative","consistency",1,async()=>{const r=await semanticAudit(bounded,{chapter:{number:1,title:"正常",body:"阿澄没有银剑，空手回家。"},events:[],expectedRevision:0},[{id:"rule",source:"fixture",text:"银剑已永久销毁。",required:true,score:1}]);check(!r.conflicts.length&&!r.rejected,"false positive or invalid evidence");return r;});
  await test("live-resume","recovery",2,()=>dbCase(async db=>{let fail=true;const p:ModelProvider={generate(r){if(fail&&r.instructions.includes("提取本章"))return Promise.reject(Error("synthetic interruption"));return bounded.generate(r);}};const id=startTask(db,{model:config.model,title:"返家",goal:"写一小段回家",query:"",scene:"daily",profile:"quick"});await expectedReject(()=>runTask(db,id,p));check(!!db.job(id)?.stages.write&&db.chapterCount()===0,"no saved write stage");const calls=report.calls;fail=false;const r=await runTask(db,id,p);check(report.calls===calls+1,"completed stage repeated");return {body:r.candidate.chapter.body,stages:Object.keys(db.job(id)?.stages??{})};}));
- const modules=opts.modules??baseline;
+ const modules=config.includeImportedSkill?(opts.modules??baseline).filter(m=>/^(00|A|0[1-9]|1[0-7])$/.test(m.id)):baseline;
  if(config.suites.includes("benchmark")){
   for(const task of benchmarkTasks)for(const mode of ["native","full","adaptive"] as BenchMode[]){
    const id=randomUUID();

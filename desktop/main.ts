@@ -31,6 +31,8 @@ import {parsePlan,planImpact} from "../src/planner.js";
 import {auditStoryGraph,narrativeAnalytics} from "../src/story-graph.js";
 import {chooseProfile,contextPolicy} from "../src/adaptive.js";
 import {benchmarkTasks,runBenchmark,maxBenchCalls,type BenchMode} from "../src/benchmark.js";
+import {parseLabConfig,runLab,type LabReport} from "../src/lab.js";
+import {writeLabReport} from "../src/lab-report.js";
 const dir=dirname(fileURLToPath(import.meta.url));
 let store:NovelStore,win:BrowserWindow,session:Session|undefined,hostId:string, busy=false;
 let credentials:string;
@@ -216,6 +218,28 @@ if(instance)app.whenReady().then(()=>{
   // Renderer proposes events; all evidence, revision and later state preconditions are checked again.
   const c=a.candidate as Candidate;if(!c||!Array.isArray(c.events)||c.events.length>100)throw Error("Invalid candidate");
   store.commitBackfill(c,a.approved===true);return true;
+ });
+ handler("novel:labRun",async a=>{
+  const config=parseLabConfig(a),live=config.suites.some(s=>s!=="offline");
+  if(live&&!demo&&(!session||!catalog.has(config.model)))throw Error("Connect and choose a model from the account catalog");
+  if(config.suites.includes("benchmark")&&(!config.includeImportedSkill||!modules.some(m=>m.id==="A")))throw Error("Import novel-writing Skill and explicitly enable it before running comparison");
+  const target=await dialog.showOpenDialog(win,{properties:["openDirectory","createDirectory"]});if(target.canceled||!target.filePaths[0])return null;
+  const approved=await dialog.showMessageBox(win,{type:"warning",buttons:["取消","开始验收"],defaultId:0,cancelId:0,message:live?(demo?"模拟模型验收":"真实模型验收，最多 "+config.maxCalls+" 次请求"):"离线验收（0 次模型请求）",detail:"使用独立内存数据库和合成小说；不读取正式正文、设定或凭据文件。"+(config.includeImportedSkill?" 写作对照实验将使用当前已导入的标准 Skill 模块。":"")+" 报告保存在本地，不自动上传。"});
+  if(approved.response!==1)return null;
+  const out=join(target.filePaths[0],"novel-lab-"+randomUUID());mkdirSync(out,{mode:0o700});
+  const mode=live?(demo?"mock":"live"):"offline";
+  const report=await runLab({config,mode,version:app.getVersion(),signal:controller?.signal,modules:config.includeImportedSkill?modules:undefined,
+   providerFactory:live?usage=>demo?{async generate(req){
+    if(req.instructions.includes("LAB_OK_731")){req.onDelta?.("LAB_OK_731");return "LAB_OK_731";}
+    if(req.instructions.includes("字段 time 和 person"))return JSON.stringify({time:"冬至夜",person:"守桥人"});
+    if(req.instructions.includes("语义一致性核验")){const x=JSON.parse(req.context);if(x.chapter.body.includes("完好的原来那把银剑"))return JSON.stringify([{category:"fact",quote:"完好的原来那把银剑",referenceId:"rule",referenceQuote:"银剑已永久销毁且无法修复",explanation:"与正式规则冲突"}]);return "[]";}
+    if(req.instructions.includes("审稿")||req.instructions.includes("提取本章"))return "[]";
+    return provider(config.model).generate(req);
+   }}:new ResponsesProvider(access,config.model,fetch,controller?.signal,undefined,usage):undefined,
+   onCase:id=>progress("lab:"+id),
+   onUpdate:r=>{writeLabReport(out,r);if(!win.isDestroyed())win.webContents.send("novel:labProgress",{calls:r.calls,cases:r.cases.map(({data,...c})=>c),status:r.status});}
+  });
+  return {path:out,report:{...report,samples:report.samples.map(s=>({id:s.id,body:""})),cases:report.cases.map(({data,...c})=>c),requests:report.requests.map(({outputPreview,...r})=>r),mapping:[]}};
  });
  handler("novel:benchmark",async a=>{
   const model=validateModel(a.model),mode=a.mode as BenchMode,task=benchmarkTasks.find(t=>t.id===a.task);
