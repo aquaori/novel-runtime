@@ -7,21 +7,31 @@ import {atomicText} from "../src/update-backup.js";
 import {UpdateRuntime} from "../src/update-runtime.js";
 const {autoUpdater}=updater;
 const allowed=new Set(["api.github.com","github.com","release-assets.githubusercontent.com","objects.githubusercontent.com"]);
-async function bounded(url:string,limit:number):Promise<Buffer>{
- const signal=AbortSignal.timeout(20000);
- let response:Response|undefined;
- for(let hops=0;hops<=5;hops++){
-  const target=new URL(url);
-  if(target.protocol!=="https:"||!allowed.has(target.hostname)||target.username||target.password||target.port)throw Error("Untrusted update redirect");
-  response=await net.fetch(url,{signal,redirect:"manual",headers:{"User-Agent":"Novel-Runtime-Updater","Accept":target.hostname==="api.github.com"?"application/vnd.github+json":"application/octet-stream"}});
-  if(![301,302,303,307,308].includes(response.status))break;
-  const location=response.headers.get("location");await response.body?.cancel().catch(()=>{});
-  if(!location||hops===5)throw Error("Invalid update redirect");url=new URL(location,url).href;
- }
- if(!response||!response.ok||!response.body)throw Error("Update service HTTP "+(response?.status??0));
- const reader=response.body.getReader(),parts:Buffer[]=[];let size=0;
- try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>limit)throw Error("Update response too large");parts.push(Buffer.from(value));}}finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
- return Buffer.concat(parts);
+function validateUrl(url:string){
+ const target=new URL(url);
+ if(target.protocol!=="https:"||!allowed.has(target.hostname)||target.username||target.password||target.port)throw Error("Untrusted update redirect");
+ return target;
+}
+// Electron net.fetch can reject manual redirects instead of returning their headers.
+// Use ClientRequest's explicit redirect event and validate every hop before following.
+function bounded(url:string,limit:number):Promise<Buffer>{
+ const target=validateUrl(url);
+ return new Promise((resolve,reject)=>{
+  const req=net.request({url,method:"GET",redirect:"manual",useSessionCookies:false});
+  let done=false,hops=0,size=0;const parts:Buffer[]=[];
+  const timer=setTimeout(()=>fail(Error("Update request timed out")),20000);
+  function fail(e:unknown){if(done)return;done=true;clearTimeout(timer);reject(e);req.abort();}
+  req.setHeader("User-Agent","Novel-Runtime-Updater");
+  req.setHeader("Accept",target.hostname==="api.github.com"?"application/vnd.github+json":"application/octet-stream");
+  req.on("redirect",(_status,_method,next)=>{try{if(++hops>5)throw Error("Too many update redirects");validateUrl(next);req.followRedirect();}catch(e){fail(e);}});
+  req.on("response",response=>{
+   if(response.statusCode<200||response.statusCode>=300){fail(Error("Update service HTTP "+response.statusCode));return;}
+   response.on("data",(chunk:Buffer)=>{if(done)return;size+=chunk.length;if(size>limit){fail(Error("Update response too large"));return;}parts.push(Buffer.from(chunk));});
+   response.on("error",fail);response.on("aborted",()=>fail(Error("Update response aborted")));
+   response.on("end",()=>{if(done)return;done=true;clearTimeout(timer);resolve(Buffer.concat(parts));});
+  });
+  req.on("error",fail);req.on("abort",()=>fail(Error("Update request aborted")));req.end();
+ });
 }
 export class UpdateManager {
  private runtime:UpdateRuntime;private timer?:ReturnType<typeof setInterval>;private first?:ReturnType<typeof setTimeout>;

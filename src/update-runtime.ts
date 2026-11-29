@@ -53,6 +53,7 @@ export class UpdateRuntime {
   try{
    await verifyInstaller(this.file,this.manifest);
    const path=await backup();this.set({backup:path});
+   await verifyInstaller(this.file,this.manifest);
    // No auto-install on unrelated exits. Explicit install after data backup and save.
    this.io.install();return this.get();
   }catch(e){this.io.unlock();return this.fail(e);}

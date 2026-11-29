@@ -40,3 +40,7 @@ test("download interruption, absent key, channel and backup failure",async()=>{
  const g=fixture();try{await g.u.check();await g.u.download();assert.equal((await g.u.install(async()=>{throw Error("disk full");})).phase,"error");assert.ok(!g.trace.includes("install"));assert.ok(g.trace.includes("unlock"));}finally{g.cleanup();}
  }finally{f.cleanup();}
 });
+
+test("installer is checked again after a potentially long backup",async()=>{
+ const f=fixture();try{await f.u.check();await f.u.download();const result=await f.u.install(async()=>{writeFileSync(f.path,Buffer.alloc(f.installer.length));return "/backup";});assert.equal(result.phase,"error");assert.ok(!f.trace.includes("install"));}finally{f.cleanup();}
+});
