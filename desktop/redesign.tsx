@@ -6,7 +6,8 @@ export type MenuItem={label:string;icon:IconName;shortcut?:string;danger?:boolea
 export type ReferenceView={title:string;detail:string;body:string};
 export function CommandPalette({commands,onClose,disabled}:{commands:Command[];onClose:()=>void;disabled:boolean}){
 const [query,setQuery]=useState(""),[active,setActive]=useState(0);
-const list=commands.filter(c=>(c.label+" "+(c.detail??"")+" "+c.group).toLowerCase().includes(query.trim().toLowerCase()));
+const normalized=query.trim().normalize("NFKC").toLowerCase();
+const list=commands.filter(c=>{const value=(c.label+" "+(c.detail??"")+" "+c.group).normalize("NFKC").toLowerCase();return normalized.split(/\s+/).every(token=>{if(value.includes(token))return true;let i=0;for(const char of value){if(char===token[i])i++;if(i===token.length)return true;}return !token;});});
 const refs=useRef<(HTMLButtonElement|null)[]>([]);
 useEffect(()=>setActive(0),[query]);useEffect(()=>{refs.current[active]?.scrollIntoView({block:"nearest"})},[active]);
 function invoke(i:number){if(disabled||!list[i])return;onClose();list[i].run()}

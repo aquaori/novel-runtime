@@ -59,6 +59,9 @@ type Result = {candidate: Candidate; review?: string; included?: string[]; findi
 type Api = {
   saveChapter(a: unknown): Promise<Chapter>;
   exportChapter(n:number):Promise<boolean>;
+  deleteChapter(a:unknown):Promise<{path:string}|null>;
+  archiveBranch(a:unknown):Promise<{path:string}|null>;
+  archiveProject(a:unknown):Promise<{path:string}|null>;
   bookArchive(): Promise<boolean>;
   bookRestore(): Promise<boolean>;
   quickEdit(a: unknown): Promise<string>;
@@ -131,7 +134,7 @@ const sceneLabels = Object.fromEntries(
   ]),
 );
 type DeskTab = "assistant" | "compose" | "review" | "reference";
-type WorkspacePage = "manuscript" | "knowledge" | "lab" | StudioPage;
+type WorkspacePage = "manuscript" | "knowledge" | "lab" | "branches" | StudioPage;
 const workspaces: {page: WorkspacePage; label: string; icon: IconName}[] = [
   {page: "manuscript", label: "稿件", icon: "pen"},
   {page: "knowledge", label: "知识库", icon: "archive"},
@@ -141,6 +144,7 @@ const workspaceGroups = [
   [
     {page: "history", label: "章节版本"},
     {page: "batch", label: "跨章修订"},
+    {page: "branches", label: "剧情分支管理"},
   ],
   [
     {page: "knowledge", label: "世界观与设定"},
@@ -192,8 +196,13 @@ function App() {
   const [appearance,setAppearance]=useState(()=>{try{const a=JSON.parse(localStorage.getItem("novel-runtime.appearance")||"null");return {font:a?.font==="sans"?"sans":"serif",size:[15,16,17,18,20,22].includes(a?.size)?Number(a.size):17,width:[620,720,780,860,960].includes(a?.width)?Number(a.width):720}}catch{return {font:"serif",size:17,width:720}}});
   useEffect(()=>{try{localStorage.setItem("novel-runtime.appearance",JSON.stringify(appearance))}catch{}},[appearance]);
   const [toast,setToast]=useState("");
+  const [volumeEdit,setVolumeEdit]=useState<{original:number|null;title:string;start:number}|null>(null);
+  const [branchSelection,setBranchSelection]=useState("");
+  const [docCategoryFilter,setDocCategoryFilter]=useState("");
+  const [docStatusFilter,setDocStatusFilter]=useState("");
+  const [docSearch,setDocSearch]=useState("");
   const [rewrite,setRewrite]=useState<{scope:string;chapter:Chapter;selection:string;instruction:string;next?:string}|null>(null);
-  const referenceWidth=270;
+  const [referenceWidth,setReferenceWidth]=useState(270);
   const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 960),
     [shelfOpen, setShelfOpen] = useState(false),
     [shelfCollapsed, setShelfCollapsed] = useState(false);
@@ -397,7 +406,7 @@ function App() {
       if (document.querySelector("dialog[open]")) return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const k = e.key.toLowerCase();
-      if (k === "k" && !utility && !guide && !configEdit) { e.preventDefault();setPaletteOpen(true); } else if(k==="f" && e.shiftKey && manuscriptActive){e.preventDefault();setFocusMode(v=>!v);} else if (k === "s") {
+      if (k === "k" && utility!=="project" && !guide && !configEdit && !volumeEdit && !rewrite) { e.preventDefault();setPaletteOpen(true); } else if(k==="f" && e.shiftKey && manuscriptActive){e.preventDefault();setFocusMode(v=>!v);} else if (k === "s") {
         e.preventDefault();
         if(manuscriptActive && !utility && !guide && !configEdit && !busy){if(selected)showDesk("review");else void saveWorking().then(()=>setToast("草稿已保存到本地")).catch(e=>setError(String(e)));}
       } else if (k === "n" && !utility && !guide && !configEdit) {
@@ -520,7 +529,7 @@ function App() {
     setAssistantMessage("");
     setChapterEdits({});
     setHistoryEvidence(null);
-    setTabs([]);setReferenceView(null);setClosedVolumes([]);setMenu(null);setRewrite(null);
+    setTabs([]);setReferenceView(null);setClosedVolumes([]);setMenu(null);setRewrite(null);setVolumeEdit(null);setBranchSelection("");
   }, [status?.project, status?.branch]);
   function showDesk(tab: typeof deskTab) {
     setDeskTab(tab);
@@ -567,6 +576,9 @@ function App() {
     if (!allowSave || !status) return;
     const source = selected;
     void run(async () => {
+      const pendingEvents=selected?historyEvidence?.events.length:result?.candidate.events.length;
+      const approved=await confirmAction("将第 "+chapterNumber+" 章「"+activeChapter.title+"」"+(source?"保存为新的正式版本？旧版本会保留。":"审核并写入正式史实？"),{title:"审核并保存为正式章节",action:"确认入库",detail:"正文 "+chars.toLocaleString()+" 汉字 · "+(pendingEvents??0)+" 项待确认状态记录\n"+(result&&result.candidate.chapter.body===activeChapter.body&&result.candidate.expectedRevision===status.revision?"当前候选稿存在验收记录，入库时仍将重新校验。":"当前正文将由入库接口执行最终一致性校验。")+"\n正式版本需要作者明确批准。"});
+      if(!approved)return;
       const matchingEvidence =
         historyEvidence?.chapter.number === chapterNumber &&
         historyEvidence.chapter.title === activeChapter.title &&
@@ -633,6 +645,7 @@ function App() {
   const bookTitle = status?.config.title ?? "小说工作区";
   const activeDraft = selected ? null : result;
   const findingsCount = activeDraft?.findings.length ?? 0;
+  const blockingFindings=!!activeDraft&&activeDraft.candidate.chapter.body===activeChapter.body&&activeDraft.candidate.chapter.title===activeChapter.title&&activeDraft.candidate.expectedRevision===status?.revision&&activeDraft.findings.some(f=>f.severity==="error");
   const eventCount = activeDraft?.candidate.events.length ?? 0;
   const totalChars=status?.chapters.reduce((n,c)=>n+c.chars,0)??0;
   const volumeFor=(number:number)=>[...(status?.volumes??[])].filter(v=>v.startChapter<=number).sort((a,b)=>b.startChapter-a.startChapter)[0];
@@ -640,6 +653,9 @@ function App() {
     {group:"最近访问",label:title||"当前草稿",detail:"本地草稿",icon:"pen",run:()=>void openDraft()},
     ...(status?.chapters??[]).map(c=>({group:"章节",label:c.title,detail:"第 "+c.number+" 章 · "+c.chars.toLocaleString()+" 字",icon:"page" as const,run:()=>void openChapter(c.number)})),
     ...(status?.documents??[]).map(d=>({group:"设定",label:d.title,detail:d.category,icon:"book" as const,run:()=>void run(async()=>{if(docDirty&&!(await confirmAction("放弃未保存的知识库输入？")))return;await saveWorking();await readKnowledge(d.id);await changeWorkspace("knowledge");})})),
+    ...(status?.entities??[]).map(entity=>({group:"人物",label:entity.id,detail:entity.aliases.join("、"),icon:"book" as const,run:()=>openWorkspace("meta")})),
+    {group:"动作",label:"钉选当前章节参考",icon:"panel",run:()=>{if(selected)void pinChapter(selected.number);else setToast("请先打开正式章节")}},
+    {group:"动作",label:"新建分卷",icon:"archive",run:()=>{if(status)setVolumeEdit({original:null,title:"",start:status.volumes.length?status.chapters.length+1:1})}},
     {group:"动作",label:"新建章节",icon:"plus",shortcut:"Ctrl + N",run:()=>void newChapter()},
     {group:"动作",label:"切换专注模式",icon:"focus",shortcut:"Ctrl + Shift + F",run:()=>{if(manuscriptActive)setFocusMode(v=>!v)}},
     {group:"动作",label:"打开设置",icon:"settings",run:()=>setUtility("settings")},
@@ -662,13 +678,19 @@ function App() {
       {label:"查看版本历史",icon:"history",run:()=>openWorkspace("history",number)},
       {label:"提取历史状态…",icon:"graph",run:()=>void openChapter(number).then(()=>showDesk("review"))},
       {label:"导出本章 Markdown",icon:"download",separator:true,run:()=>void run(()=>api.exportChapter(number))},
-      {label:"删除章节…",icon:"trash",danger:true,separator:true,disabled:true,detail:"待实现安全回退 IPC"},
+      {label:"删除章节…",icon:"trash",danger:true,separator:true,disabled:number!==status?.chapters.length,detail:number!==status?.chapters.length?"仅支持安全回退末章":"自动归档后回退末章",run:()=>void removeChapter(number)},
     ];setMenu({x:e.clientX,y:e.clientY,items});
   }
+  async function removeChapter(number:number){if(!status||busy)return;if(Object.keys(chapterEdits).length||docDirty||workspaceDirty){setError("请先处理未保存修改");return;}await run(async()=>{await saveWorking();const result=await api.deleteChapter({number,project:status.project,branch:status.branch,revision:status.revision,approved:true});if(result){setSelected(null);setTabs(old=>old.filter(n=>n!==number));setReferenceView(null);await load();setToast("末章已归档并安全回退");}});}
   function closeTab(number:number){if(chapterEdits[number]){setToast("请先处理本章未提交的修改");return;}setTabs(old=>old.filter(n=>n!==number));if(selected?.number===number)void openDraft();}
+  function tabMenu(ev:React.MouseEvent,number:number){ev.preventDefault();if(busy)return;const closeMany=(numbers:number[])=>{if(numbers.some(n=>chapterEdits[n])){setToast("请先处理未提交的章节修改");return;}setTabs(old=>old.filter(n=>!numbers.includes(n)));if(selected&&numbers.includes(selected.number))void openDraft();};setMenu({x:ev.clientX,y:ev.clientY,items:[{label:"向右分屏对照",icon:"panel",run:()=>void pinChapter(number)},{label:"关闭当前",icon:"close",separator:true,run:()=>closeTab(number)},{label:"关闭其他",icon:"close",run:()=>closeMany(tabs.filter(n=>n!==number))},{label:"关闭右侧",icon:"close",run:()=>closeMany(tabs.slice(tabs.indexOf(number)+1))}]});}
+  function newMenu(ev:React.MouseEvent){ev.preventDefault();if(busy||!status)return;setMenu({x:ev.clientX,y:ev.clientY,items:[{label:"新建章节",icon:"page",shortcut:"Ctrl + N",run:()=>void newChapter()},{label:"新建分卷",icon:"archive",run:()=>setVolumeEdit({original:null,title:"",start:status.volumes.length?status.chapters.length+1:1})}]});}
+  function volumeMenu(ev:React.MouseEvent,v:Volume){ev.preventDefault();if(busy||!status)return;setMenu({x:ev.clientX,y:ev.clientY,items:[{label:"在此卷新建章节",icon:"plus",disabled:volumeFor(status.chapters.length+1)?.startChapter!==v.startChapter,detail:"只允许在末尾卷追加新章",run:()=>void newChapter()},{label:"重命名分卷",icon:"pen",run:()=>setVolumeEdit({original:v.startChapter,title:v.title,start:v.startChapter})},{label:"修改起始章",icon:"outline",run:()=>setVolumeEdit({original:v.startChapter,title:v.title,start:v.startChapter})},{label:"删除分卷（保留章节）",icon:"trash",danger:true,separator:true,run:()=>void run(async()=>{if(!await confirmAction("只移除分卷边界，所有正式章节与正文均保留。",{title:"删除分卷",action:"删除分卷",destructive:true}))return;const next=status.volumes.filter(x=>x.startChapter!==v.startChapter);if(next.length&&next[0].startChapter!==1)next[0]={...next[0],startChapter:1};await api.volumes(next);setStatus(await api.status());setToast("分卷边界已更新");})}]});}
+  async function saveVolume(){if(!volumeEdit||!status||busy)return;const edit=volumeEdit;await run(async()=>{const next=[...status.volumes.filter(v=>v.startChapter!==edit.original),{title:edit.title.trim(),startChapter:edit.start}].sort((a,b)=>a.startChapter-b.startChapter);if(!edit.title.trim()||edit.start<1||edit.start>status.chapters.length+1||!Number.isSafeInteger(edit.start)||next[0].startChapter!==1||new Set(next.map(v=>v.startChapter)).size!==next.length)throw Error("分卷标题不可为空，首卷必须从第 1 章开始，起始章不可重复");if(!await confirmAction("更新分卷边界？章节正文不会改变。"))return;await api.volumes(next);setStatus(await api.status());setVolumeEdit(null);setToast("分卷已保存");});}
+  function documentMenu(ev:React.MouseEvent,id:string){ev.preventDefault();if(busy||!status)return;const doc=status.documents.find(d=>d.id===id);if(!doc)return;setMenu({x:ev.clientX,y:ev.clientY,items:[{label:"在写作台分屏钉选",icon:"panel",run:()=>void pinDocument(id)},{label:"切换生效状态",icon:"check",run:()=>void run(async()=>{if(docDirty&&!await confirmAction("放弃未保存的文档修改？"))return;await readKnowledge(id);requestAnimationFrame(()=>document.querySelector<HTMLSelectElement>(\x27.knowledgeEditor select[aria-label="文档状态"]\x27)?.focus());})},{label:"复制引用 @"+doc.title,icon:"quote",run:()=>void navigator.clipboard.writeText("@"+doc.title).then(()=>setToast("引用已复制")).catch(()=>setError("无法访问剪贴板"))},{label:"删除条目…",icon:"trash",danger:true,separator:true,run:()=>void run(async()=>{if(!await confirmAction("删除「"+doc.title+"」？",{title:"删除知识文档",action:"删除文档",destructive:true}))return;await api.deleteDocument(id);if(docId===id)resetKnowledge();setStatus(await api.status());})}]});}
   useEffect(()=>{if(!toast)return;const t=setTimeout(()=>setToast(""),3000);return()=>clearTimeout(t)},[toast]);
-  const workspaceTitle = studioView?.label ?? (route.page === "knowledge" ? "知识库" : "Lab Runner");
-  const workspaceIcon: IconName = studioView?.icon ?? (route.page === "knowledge" ? "archive" : "flask");
+  const workspaceTitle = studioView?.label ?? (route.page === "knowledge" ? "知识库" : route.page==="branches"?"剧情分支管理":"Lab Runner");
+  const workspaceIcon: IconName = studioView?.icon ?? (route.page === "knowledge" ? "archive" : route.page==="branches"?"branch":"flask");
   const settingPages=[{id:"account",title:"模型与账户",icon:"settings",detail:"授权、账户与用量"},{id:"skill",title:"写作 Skill 与语言基线",icon:"pen",detail:"写作规范、深读参考"},{id:"parameters",title:"项目与篇幅参数",icon:"outline",detail:"字数、预算与检索"},{id:"library",title:"书架、导出与备份",icon:"book",detail:"工程管理与安全恢复"},{id:"lab",title:"Lab Runner 本地验收",icon:"flask",detail:"本地回归与写作对照"},{id:"appearance",title:"外观、快捷键与更新",icon:"panel",detail:"编辑器与软件更新"}] as const;
   const settingsPage=settingPages.find(p=>p.id===settingsSection)!;
   useEffect(()=>{if(utility==="settings"&&status)setSettingsConfig({...status.config});},[utility,status?.project,status?.branch,status?.config]);
@@ -758,7 +780,7 @@ function App() {
             <>
               <button
                 className="quiet focusButton"
-                aria-label={focusMode ? "退出专注" : "专注模式"}
+                aria-label={focusMode ? "退出专注（标题栏）" : "专注模式"}
                 aria-pressed={focusMode}
                 onClick={() => setFocusMode((v) => !v)}
               >
@@ -910,7 +932,7 @@ function App() {
                 onChange={(e) => setChapterFilter(e.target.value)}
               />
             </label>
-            <div className="binderActions"><button className="primary" disabled={busy||!status} onClick={()=>void newChapter()}><Icon name="plus" size={15}/>新建</button><button aria-label="分卷管理" title="分卷管理" onClick={()=>openWorkspace("meta")}><Icon name="archive" size={16}/></button></div>
+            <div className="binderActions"><button className="primary" disabled={busy||!status} onClick={newMenu}><Icon name="plus" size={15}/>新建 <Icon name="down" size={12}/></button><button aria-label="分卷管理" title="分卷管理" onClick={()=>openWorkspace("meta")}><Icon name="archive" size={16}/></button></div>
             <div className="binderBook"><Icon name="book" size={16}/><b>{bookTitle}</b><small>{totalChars.toLocaleString()} 字</small></div>
             <div className="binderLinks"><button aria-label="大纲规划" onClick={()=>openWorkspace("plan")}><Icon name="outline" size={15}/>章节大纲</button><button onClick={()=>openWorkspace("meta")}><Icon name="graph" size={15}/>人物与规则</button><button onClick={()=>openWorkspace("knowledge")}><Icon name="archive" size={15}/>世界设定</button></div>
             <div className="chapterList"><div className="binderSectionLabel">当前草稿</div>
@@ -930,7 +952,7 @@ function App() {
                   {status?.volumes
                     .filter((v) => v.startChapter === c.number)
                     .map((v) => (
-                      <button className="volumeLabel" key={v.startChapter} aria-expanded={!closedVolumes.includes(v.startChapter)} onClick={()=>setClosedVolumes(old=>old.includes(v.startChapter)?old.filter(n=>n!==v.startChapter):[...old,v.startChapter])}><Icon name={closedVolumes.includes(v.startChapter)?"chevron":"down"} size={13}/><Icon name="archive" size={15}/>{v.title}</button>
+                      <button className="volumeLabel" key={v.startChapter} onContextMenu={ev=>volumeMenu(ev,v)} aria-expanded={!closedVolumes.includes(v.startChapter)} onClick={()=>setClosedVolumes(old=>old.includes(v.startChapter)?old.filter(n=>n!==v.startChapter):[...old,v.startChapter])}><Icon name={closedVolumes.includes(v.startChapter)?"chevron":"down"} size={13}/><Icon name="archive" size={15}/>{v.title}</button>
                     ))}
                   {(!closedVolumes.includes(volumeFor(c.number)?.startChapter??-1)||!!chapterFilter)&&<button
                     className={"chapterRow canonRow" + (manuscriptActive && selected?.number === c.number ? " current" : "")}
@@ -955,7 +977,8 @@ function App() {
       </aside>
 
       <main hidden={!manuscriptActive||settingsActive} className="manuscript" id="manuscript" tabIndex={-1} ref={skipTarget}>
-        <nav className="editorTabs" aria-label="编辑器标签页"><button className={!selected?"active":""} aria-label="打开草稿标签页" onClick={()=>void openDraft()}><Icon name="pen" size={15}/>{title||"当前草稿"}</button>{tabs.map(n=><div className={"editorTab"+(selected?.number===n?" active":"")} key={n} onContextMenu={e=>chapterMenu(e,n)}><button aria-label={"打开标签页："+(status?.chapters.find(c=>c.number===n)?.title??n)} onClick={()=>void openChapter(n)}><Icon name="page" size={15}/>{status?.chapters.find(c=>c.number===n)?.title??("第 "+n+" 章")}</button><button className="tabClose" aria-label={"关闭第 "+n+" 章标签页"} onClick={()=>closeTab(n)}><Icon name="close" size={12}/></button></div>)}{referenceView&&<div className="editorTab"><Icon name="book" size={15}/>{referenceView.title}<button className="tabClose" aria-label="关闭参考" onClick={()=>setReferenceView(null)}><Icon name="close" size={12}/></button></div>}<button className="tabAdd" aria-label="打开其他章节或设定" onClick={()=>setPaletteOpen(true)}><Icon name="plus" size={16}/></button></nav>
+        {focusMode&&<button className="focusExit" aria-label="退出专注" onClick={()=>setFocusMode(false)}>退出专注模式 · Esc</button>}
+        <nav className="editorTabs" aria-label="编辑器标签页"><button className={!selected?"active":""} aria-label="打开草稿标签页" onClick={()=>void openDraft()}><Icon name="pen" size={15}/>{title||"当前草稿"}</button>{tabs.map(n=><div className={"editorTab"+(selected?.number===n?" active":"")} key={n} onContextMenu={e=>tabMenu(e,n)}><button aria-label={"打开标签页："+(status?.chapters.find(c=>c.number===n)?.title??n)} onClick={()=>void openChapter(n)}><Icon name="page" size={15}/>{status?.chapters.find(c=>c.number===n)?.title??("第 "+n+" 章")}</button><button className="tabClose" aria-label={"关闭第 "+n+" 章标签页"} onClick={()=>closeTab(n)}><Icon name="close" size={12}/></button></div>)}{referenceView&&<div className="editorTab"><Icon name="book" size={15}/>{referenceView.title}<button className="tabClose" aria-label="关闭参考" onClick={()=>setReferenceView(null)}><Icon name="close" size={12}/></button></div>}<button className="tabAdd" aria-label="打开其他章节或设定" onClick={()=>setPaletteOpen(true)}><Icon name="plus" size={16}/></button></nav>
         <header className="documentHeader">
           <div className="documentTrail">
             <Icon name="page" size={16} />
@@ -989,7 +1012,7 @@ function App() {
           </div>
         </header>
         {selected&&chapterChanged&&<div className="canonChangeBar"><Icon name="history" size={20}/><div><b>正式章节有未提交的修改</b><small>已入库版本保持不变，重新核对后保存新版本。</small></div><button disabled={busy} onClick={()=>void run(async()=>{if(await confirmAction("放弃对本章的未提交修改？")){setChapterEdits(old=>{const next={...old};delete next[selected.number];return next});setHistoryEvidence(null);}})}>放弃修改</button><button disabled={busy} onClick={()=>showDesk("review")}>重新核对</button><button className="primary" disabled={!allowSave} onClick={saveActiveChapter}>保存新版本</button></div>}
-        <div className="editorSplit">{referenceView&&<aside className="pinnedReference" style={{width:referenceWidth}}><header><Icon name="book" size={16}/><b>钉选参考</b><button className="iconButton" aria-label="取消钉选" onClick={()=>setReferenceView(null)}><Icon name="close" size={15}/></button></header><h2>{referenceView.title}</h2><small>{referenceView.detail}</small><div className="referenceText">{referenceView.body}</div></aside>}
+        <div className="editorSplit">{referenceView&&<aside className="pinnedReference" style={{width:referenceWidth}}><header><Icon name="book" size={16}/><b>钉选参考</b><button className="iconButton" aria-label="取消钉选" onClick={()=>setReferenceView(null)}><Icon name="close" size={15}/></button></header><h2>{referenceView.title}</h2><small>{referenceView.detail}</small><div className="referenceText">{referenceView.body}</div></aside>}{referenceView&&<div className="referenceResize" role="separator" aria-orientation="vertical" aria-label="调整分屏参考宽度" tabIndex={0} onPointerDown={ev=>{ev.currentTarget.setPointerCapture(ev.pointerId);ev.preventDefault()}} onPointerMove={ev=>{if(ev.currentTarget.hasPointerCapture(ev.pointerId))setReferenceWidth(w=>Math.max(190,Math.min(480,w+ev.movementX)))}} onKeyDown={ev=>{if(ev.key==="ArrowLeft"||ev.key==="ArrowRight"){ev.preventDefault();setReferenceWidth(w=>Math.max(190,Math.min(480,w+(ev.key==="ArrowRight"?16:-16))))}}}/>}
         <div className="manuscriptScroll">
           {!!status?.historyReview.length && (
             <div className="notice">
@@ -1705,7 +1728,7 @@ function App() {
             </section>
           </div>
         </div>
-        {deskTab==="review"&&<div className="inspectorFooter"><small className={activeDraft?.findings.some(f=>f.severity==="error")?"error":"muted"}>{activeDraft?.findings.some(f=>f.severity==="error")?"存在阻断项，请处理后重新核验。":allowSave?"等待作者确认正式入库":"暂无可提交修改"}</small><button className="primary" disabled={!allowSave||!!activeDraft?.findings.some(f=>f.severity==="error")} onClick={saveActiveChapter}><Icon name="check" size={16}/>{selected?"审核并保存新版本":"审核并保存为正式章节（Canon）"}</button></div>}
+        {deskTab==="review"&&<div className="inspectorFooter"><small className={blockingFindings?"error":"muted"}>{blockingFindings?"存在阻断项，请处理后重新核验。":allowSave?"等待作者确认正式入库":"暂无可提交修改"}</small><button className="primary" disabled={!allowSave||blockingFindings} onClick={saveActiveChapter}><Icon name="check" size={16}/>{selected?"审核并保存新版本":"审核并保存为正式章节（Canon）"}</button></div>}
         {deskTab === "compose" && !selected && (
           <div className="deskRun">
             <small>
@@ -1829,7 +1852,7 @@ function App() {
                   <Icon name={studioViews.find(v=>v.id===view.page)?.icon??"book"} size={16}/>{view.label}
                 </button>
               ))}
-              {activeNav==="history"&&<button onClick={()=>setUtility("project")}><Icon name="branch" size={16}/>剧情分支管理</button>}
+
             </nav>
           )}
           <div className="workspaceContent">
@@ -1862,6 +1885,10 @@ function App() {
               }}
             />
           )}
+          {route.page==="branches"&&<div className="branchWorkspace">
+            <section className="studioCard branchGraphCard"><div className="panelHeading"><h3>分支演进图</h3><button className="primary" disabled={busy} onClick={()=>setUtility("project")}><Icon name="plus" size={15}/>新建分支</button></div><p className="muted">每个分支拥有独立史实。仅展示本地保存的分叉来源。</p><div className="branchTimeline">{branchRows.map(b=><button key={b.name} className={"branchGraphNode"+((branchSelection||status?.branch)===b.name?" active":"")} onClick={()=>setBranchSelection(b.name)}><Icon name="branch" size={18}/><div><b>{b.name}</b><small>{b.name==="main"?"主分支":b.parent?b.parent+" / 第 "+(b.through??"—")+" 章":"来源未记录 · "+(b.through===null?"分叉点未知":"第 "+b.through+" 章分叉")}</small></div><span>{b.chapters??"—"} 章</span>{status?.branch===b.name&&<span className="draftStamp">当前</span>}</button>)}</div><small>已有旧分支缺失来源记录时，不推测父分支。</small></section>
+            <section className="studioCard branchDetail">{(()=>{const b=branchRows.find(b=>b.name===(branchSelection||status?.branch));return b?<><h2>{b.name}</h2><div className="settingMetrics"><div><small>正式章节</small><b>{b.chapters??"—"}</b></div><div><small>分叉点</small><b>{b.through??"—"}</b></div></div><dl><dt>来源分支</dt><dd>{b.name==="main"?"—":b.parent??"未记录"}</dd><dt>状态</dt><dd>{b.name===status?.branch?"当前工作区":"独立分支"}</dd></dl><div className="notice">切换分支不会覆盖其他分支的正式史实。</div><button className="primary" disabled={busy||b.name===status?.branch} onClick={()=>void run(()=>switchTo(()=>api.branch({name:b.name})))}>切换分支</button><button disabled={busy||b.name!==status?.branch} onClick={()=>void run(()=>api.archive())}>导出档案</button><button disabled={busy} onClick={()=>setUtility("project")}>恢复档案</button><button className="danger" disabled={busy||b.name==="main"||b.name===status?.branch} onClick={()=>void run(async()=>{if(!status)return;const a=await api.archiveBranch({name:b.name,project:status.project,branch:status.branch,revision:status.revision,approved:true});if(a){setStatus(await api.status());setBranchSelection("");setToast("分支已归档");}})}>归档分支</button></>:<p>选择分支查看详情</p>})()}</section>
+          </div>}
           {route.page === "lab" && (
             <LabPanel
               api={api}
@@ -1900,9 +1927,11 @@ function App() {
                   导入 Markdown / TXT
                 </button>
                 {!status?.documents.length && <p className="muted">导入设定，或在此新建一份文档。</p>}
-                {status?.documents.map((d) => (
+                <div className="knowledgeFilters"><input aria-label="搜索知识文档" placeholder="搜索条目…" value={docSearch} onChange={ev=>setDocSearch(ev.target.value)}/><select aria-label="文档类别筛选" value={docCategoryFilter} onChange={ev=>setDocCategoryFilter(ev.target.value)}><option value="">全部类别</option>{knowledgeCategories.map(k=><option key={k} value={k}>{({charter:"创作纲领",world:"世界观",character:"人物",outline:"大纲",foreshadow:"伏笔",style:"语言风格",notes:"笔记"})[k]}</option>)}</select><select aria-label="文档状态筛选" value={docStatusFilter} onChange={ev=>setDocStatusFilter(ev.target.value)}><option value="">全部状态</option>{knowledgeStatuses.map(k=><option key={k} value={k}>{({canonical:"正式",planned:"规划",proposed:"待定",rejected:"废弃"})[k]}</option>)}</select></div>
+                {status?.documents.filter(d=>(!docCategoryFilter||d.category===docCategoryFilter)&&(!docStatusFilter||d.status===docStatusFilter)&&d.title.toLowerCase().includes(docSearch.toLowerCase())).map((d) => (
                   <button
                     className="documentLink"
+                    onContextMenu={ev=>documentMenu(ev,d.id)}
                     key={d.id}
                     aria-current={docId === d.id ? "true" : undefined}
                     disabled={busy}
@@ -2066,6 +2095,7 @@ function App() {
         </main>
       )}
 
+      {volumeEdit&&<Dialog label="分卷管理" className="volumeDialog" onClose={()=>{if(!busy)setVolumeEdit(null)}}><DialogHeader title={volumeEdit.original===null?"新建分卷":"编辑分卷"} onClose={()=>setVolumeEdit(null)} closeDisabled={busy}/><div className="volumeForm"><label>分卷名称<input data-initial-focus value={volumeEdit.title} onChange={ev=>setVolumeEdit({...volumeEdit,title:ev.target.value})}/></label><label>起始章<input type="number" min={1} max={(status?.chapters.length??0)+1} value={volumeEdit.start} onChange={ev=>setVolumeEdit({...volumeEdit,start:Number(ev.target.value)})}/></label><small>首卷从第 1 章开始，修改卷边界不会删除正文。</small>{error&&<p className="error">{error}</p>}</div><footer className="dialogActions"><button disabled={busy} onClick={()=>setVolumeEdit(null)}>取消</button><button className="primary" disabled={busy||!volumeEdit.title.trim()} onClick={()=>void saveVolume()}>保存分卷</button></footer></Dialog>}
       {rewrite&&<Dialog label="AI 局部改写" className="rewriteDialog" onClose={()=>{if(!busy)setRewrite(null);}}>
         <DialogHeader title="AI 局部改写" detail={rewrite.chapter.title+" · "+rewrite.selection.length.toLocaleString()+" 字符"} closeDisabled={busy} onClose={()=>setRewrite(null)}/>
         <div className="rewriteBody">
@@ -2474,7 +2504,7 @@ function App() {
               </label>
               <small className="fullField">仅向 127.0.0.1:11434 请求；需自行安装本地模型。</small>
             </div><progress max={Math.max(1,settingsConfig.targetChapters)} value={Math.min(settingsConfig.targetChapters,status?.chapters.length??0)}/><small>正式章节 {status?.chapters.length??0} / {settingsConfig.targetChapters}</small></section>}
-                {settingsSection==="library"&&<div className="settingsLibrary wide"><div className="managementGrid settingsLibraryGrid">
+                {settingsSection==="library"&&<div className="settingsLibrary wide"><section className="settingCard bookshelfRows"><h3>本地书架</h3>{status?.projects.map(book=><div className="bookshelfRow" key={book.id}><span className="bookCover"><Icon name="book" size={22}/></span><div><b>{book.id===status.project?bookTitle:book.title}</b><small>{book.id===status.project?"当前工程":"本地小说"}</small></div><button disabled={busy||book.id===status.project} onClick={()=>void run(()=>switchTo(()=>api.project({id:book.id})))}>切换小说</button><button className="danger" disabled={busy||book.id==="legacy"||book.id===status.project} onClick={()=>void run(async()=>{const a=await api.archiveProject({id:book.id,approved:true});if(a){setStatus(await api.status());setToast("工程已归档");}})}>归档工程</button></div>)}</section><div className="managementGrid settingsLibraryGrid">
             <section>
               <h3>小说工程</h3>
               <select

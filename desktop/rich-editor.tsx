@@ -2,7 +2,8 @@ import React, {useEffect, useRef, useState} from "react";
 import {EditorContent, useEditor, useEditorState} from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import {Markdown} from "@tiptap/markdown";
-import {Icon} from "./ui.js";
+import {Icon,usePrompts} from "./ui.js";
+import {ContextMenu,type MenuItem} from "./redesign.js";
 import {createPortal} from "react-dom";
 
 export function ManuscriptEditor({
@@ -33,6 +34,8 @@ export function ManuscriptEditor({
   const source = useRef<HTMLTextAreaElement>(null),
     search = useRef<HTMLInputElement>(null);
   const applied = useRef(body);
+  const {notify}=usePrompts();
+  const [selectionMenu,setSelectionMenu]=useState<{x:number;y:number;items:MenuItem[]}|null>(null);
   const [bubble,setBubble]=useState<{text:string;left:number;top:number}|null>(null);
   const editor = useEditor({
     injectCSS: false,
@@ -308,7 +311,7 @@ export function ManuscriptEditor({
     </>
   );
   return (
-    <div className="inlineEditor">
+    <div className="inlineEditor" onContextMenu={ev=>{if(disabled||mode!=="write"||!editor)return;const {from,to}=editor.state.selection,text=editor.state.doc.textBetween(from,to,"\n");if(!text.trim())return;ev.preventDefault();const clip=async(cut:boolean)=>{try{await navigator.clipboard.writeText(text);if(cut&&editor.state.doc.textBetween(from,to,"\n")===text)editor.chain().focus().deleteRange({from,to}).run();}catch{notify("无法访问剪贴板");}};setBubble(null);setSelectionMenu({x:ev.clientX,y:ev.clientY,items:[{label:"AI 局部改写选中文字",icon:"spark",run:()=>onRewrite(text)},{label:"标为状态变更证据",icon:"check",run:()=>onMark(text)},{label:"标为伏笔",icon:"graph",run:()=>onMark(text)},{label:"复制",icon:"quote",separator:true,shortcut:"Ctrl + C",run:()=>void clip(false)},{label:"剪切",icon:"close",shortcut:"Ctrl + X",run:()=>void clip(true)},{label:"粘贴为纯文本",icon:"page",shortcut:"Ctrl + Shift + V",run:()=>void navigator.clipboard.readText().then(value=>{if(editor.state.doc.textBetween(from,to,"\n")===text)editor.chain().focus().setTextSelection({from,to}).insertContent({type:"text",text:value}).run()}).catch(()=>notify("无法访问剪贴板"))},{label:"在故事圣经中检索",icon:"search",separator:true,run:()=>onLookup(text)}]});}}>{selectionMenu&&<ContextMenu {...selectionMenu} onClose={()=>setSelectionMenu(null)}/>}
       {toolbarHost && createPortal(toolbar, toolbarHost)}
       {bubble&&mode==="write"&&!disabled&&!stream&&createPortal(<div className="selectionBubble" style={{left:bubble.left,top:bubble.top}} role="toolbar" aria-label="选区操作" onMouseDown={ev=>ev.preventDefault()}><button aria-label="选区粗体" onClick={()=>editor?.chain().focus().toggleBold().run()}><b>B</b></button><button aria-label="选区斜体" onClick={()=>editor?.chain().focus().toggleItalic().run()}><i>I</i></button><span className="bubbleDivider"/><button onClick={()=>{onRewrite(bubble.text);setBubble(null);}}><Icon name="spark" size={14}/>AI 改写</button><button onClick={()=>{onMark(bubble.text);setBubble(null);}}>状态变更</button><button onClick={()=>{onLookup(bubble.text);setBubble(null);}}><Icon name="search" size={14}/>检索</button></div>,document.body)}
       {stream ? (

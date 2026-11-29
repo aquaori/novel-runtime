@@ -237,6 +237,35 @@ export class NovelStore {
     this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");
    }catch(e){this.db.exec("ROLLBACK");throw e;}
   }
+  canRemoveLastChapter(number:number,revision:number):string|null{
+    if(revision!==this.revision())return "工程已更新，请刷新后重试";
+    if(!Number.isSafeInteger(number)||number<1||number!==this.chapterCount()||!this.chapter(number))return "只能安全回退末尾正式章节，历史中间章节必须使用跨章修订";
+    const active=this.getSetting("current-job"),job=active?this.job(active):undefined;
+    if(this.loadDraft("current")||this.workingCopy()?.body||job&&["pending","running","failed","awaiting_approval"].includes(job.status))return "请先处理当前草稿或创作任务";
+    if(this.pendingProposals().length)return "请先审批或拒绝待处理提案";
+    if(this.storyGraph().points.some(p=>p.chapter===number))return "该章含叙事图谱证据，请先在图谱中处理关联";
+    if(this.revisionBatches().some(b=>b.chapters.includes(number)))return "该章存在原子修订记录，请使用历史修订或分支恢复";
+    return null;
+  }
+  removeLastChapter(number:number,revision:number,approved:boolean){
+    if(approved!==true)throw Error("Author approval required");
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      const reason=this.canRemoveLastChapter(number,revision);if(reason)throw Error(reason);
+      this.db.prepare("DELETE FROM events WHERE chapter=?").run(number);
+      this.db.prepare("DELETE FROM chapters WHERE number=?").run(number);
+      this.db.prepare("DELETE FROM search WHERE id=?").run("chapter:"+number);
+      this.deleteChunks("chapter:"+number);
+      this.db.prepare("DELETE FROM canon_versions WHERE chapter>=?").run(number);
+      this.db.prepare("DELETE FROM draft_versions WHERE chapter>=?").run(number);
+      this.clearWorkingCopy();
+      this.db.prepare("DELETE FROM settings WHERE key='current-job'").run();
+      this.db.exec("DELETE FROM latest_events");for(const event of this.events())this.projectEvent(event);
+      this.setSetting("history-review",JSON.stringify(this.pendingHistoryReview().filter(n=>n<number)));
+      this.setSetting("memory-v1",JSON.stringify(this.summaries().filter(x=>x.end<number)));
+      this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");
+    }catch(e){this.db.exec("ROLLBACK");throw e;}
+  }
   getSetting(key:string):string|undefined{const r=this.db.prepare("SELECT value FROM settings WHERE key=?").get(key);return r?String(r.value):undefined;}
   setSetting(key:string,value:string){this.db.prepare("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key,value);}
   beginJob(id:string,input:unknown,activate=false){

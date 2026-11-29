@@ -141,6 +141,7 @@ test(
             await page
                 .getByRole("button", { name: "保存章节", exact: true })
                 .click();
+            await acceptPrompt(page, "审核并保存为正式章节", "确认入库");
             await page
                 .getByRole("button", { name: "第1章", exact: true })
                 .waitFor();
@@ -288,6 +289,7 @@ test(
             await event.getByLabel("原文证据", { exact: true }).fill("推开门");
             await event.getByRole("button", { name: "校验并保存" }).click();
             await page.getByRole("button", { name: "保存章节" }).click();
+            await acceptPrompt(page, "审核并保存为正式章节", "确认入库");
             await page
                 .getByRole("button", { name: "第1章", exact: true })
                 .waitFor();
@@ -399,6 +401,7 @@ test(
             await page
                 .getByRole("button", { name: "保存章节", exact: true })
                 .click();
+            await acceptPrompt(page, "审核并保存为正式章节", "确认入库");
             await page
                 .getByRole("button", { name: "版本", exact: true })
                 .click();
@@ -454,6 +457,7 @@ test(
                     .fill("写第" + i + "章");
                 await page.getByRole("button", { name: "规划并创作" }).click();
                 await page.getByRole("button", { name: "保存章节" }).click();
+            await acceptPrompt(page, "审核并保存为正式章节", "确认入库");
                 await page
                     .getByRole("button", { name: "第" + i + "章", exact: true })
                     .waitFor();

@@ -83,7 +83,7 @@ async function semantic(query:string){const cfg=projectConfig();if(!cfg.embeddin
 function projectConfig(){const s=store.getSetting("project-config");return s?parseProjectConfig(JSON.parse(s)):defaultConfig;}
 function branchPath(name:string){if(!validBranchName(name)||name.toLowerCase()==="main"&&name!=="main")throw new Error("Invalid branch name");return name==="main"?join(projectRoot,"novel.sqlite"):join(projectRoot,"branches",name+".sqlite");}
 function branchList(){return ["main",...readdirSync(join(projectRoot,"branches")).filter(n=>n.endsWith(".sqlite")).map(n=>n.slice(0,-7))];}
-function branchInfo(){return branchList().map(name=>{let db:DatabaseSync|undefined;try{db=new DatabaseSync(branchPath(name),{readOnly:true});const get=(key:string)=>db!.prepare("SELECT value FROM settings WHERE key=?").get(key)?.value;const n=get("forked-at");const parent=get("forked-from");const through=typeof n==="string"&&/^\\d+$/.test(n)?Number(n):null;return {name,parent:typeof parent==="string"&&validBranchName(parent)?parent:null,through,chapters:Number(db.prepare("SELECT COUNT(*) AS n FROM chapters").get()?.n??0)};}catch{return {name,parent:null,through:null,chapters:null};}finally{db?.close();}});}
+function branchInfo(){return branchList().map(name=>{let db:DatabaseSync|undefined;try{db=new DatabaseSync(branchPath(name),{readOnly:true});const get=(key:string)=>db!.prepare("SELECT value FROM settings WHERE key=?").get(key)?.value;const n=get("forked-at");const parent=get("forked-from");const through=typeof n==="string"&&/^\d+$/.test(n)?Number(n):null;return {name,parent:typeof parent==="string"&&validBranchName(parent)?parent:null,through,chapters:Number(db.prepare("SELECT COUNT(*) AS n FROM chapters").get()?.n??0)};}catch{return {name,parent:null,through:null,chapters:null};}finally{db?.close();}});}
 function openBranch(name:string){const next=new NovelStore(branchPath(name));store?.close();store=next;branch=name;const saved=store.getSetting("skill-modules");modules=saved?JSON.parse(saved):baseline;}
 function openProject(id:string){const target=library.path(id);mkdirSync(join(target,"branches"),{recursive:true,mode:0o700});const previous=projectRoot;projectRoot=target;try{openBranch("main");project=id;}catch(e){projectRoot=previous;throw e;}}
 function projects(){return library.ids().map(id=>{const file=join(library.path(id),"title.txt");return {id,title:id==="legacy"?"原始项目":existsSync(file)?readFileSync(file,"utf8"):id};});}
@@ -470,6 +470,44 @@ if(instance)app.whenReady().then(async()=>{
   let target:NovelStore|undefined;
   try{target=new NovelStore(path);const raw=JSON.parse(readFileSync(file,"utf8"));if(raw?.format==="novel-runtime/archive-v1")target.restoreArchive(raw);else restoreProject(target,raw);target.close();target=undefined;}catch(e){target?.close();rmSync(path,{force:true});throw e;}
   openBranch(name);return true;
+ });
+ handler("novel:deleteChapter",async a=>{
+  if(a?.approved!==true||a.project!==project||a.branch!==branch)throw Error("Confirm current chapter removal");
+  const n=a.number,reason=store.canRemoveLastChapter(n,a.revision);if(reason)throw Error(reason);
+  const approved=await confirmInWindow({title:"删除正式章节",action:"确认安全回退",destructive:true,message:"回退末尾第 "+n+" 章？此操作会从当前史实移除该章及其状态。",detail:"操作前会自动创建完整分支 JSON 备份。其他章节不会重新编号。"});
+  if(!approved)return null;
+  const archiveDir=join(projectRoot,"deleted-chapter-archives");mkdirSync(archiveDir,{recursive:true,mode:0o700});
+  const path=join(archiveDir,"chapter-"+n+"-"+randomUUID()+".json"),content=JSON.stringify(store.archiveRows());
+  if(Buffer.byteLength(content)>100000000)throw Error("Archive exceeds 100 MB");
+  writeFileSync(path,content,{encoding:"utf8",flag:"wx",mode:0o600});
+  store.removeLastChapter(n,a.revision,true);
+  return {path};
+ });
+ handler("novel:archiveBranch",async a=>{
+  const name=requireString(a?.name,40);
+  if(a.approved!==true||a.project!==project||a.branch!==branch||a.revision!==store.revision()||name==="main"||name===branch||!branchList().includes(name))throw Error("Only an inactive non-main branch can be archived");
+  if(branchInfo().some(b=>b.parent===name))throw Error("Archive descendant branches first");
+  if(!(await confirmInWindow({title:"归档剧情分支",action:"归档分支",destructive:true,message:"将 "+name+" 从当前书架的活跃分支移除？",detail:"原 SQLite 文件会移入归档目录，另保存可通过恢复备份入口读取的 JSON。"})))return null;
+  const file=branchPath(name),folder=join(projectRoot,"archived-branches");mkdirSync(folder,{recursive:true,mode:0o700});
+  const target=new NovelStore(file);let content:string;try{content=JSON.stringify(target.archiveRows());}finally{target.close();}
+  if(Buffer.byteLength(content)>100000000)throw Error("Archive exceeds 100 MB");
+  if(existsSync(file+"-wal")||existsSync(file+"-shm")||existsSync(file+"-journal"))throw Error("Branch is in use; retry after closing it");
+  const id=randomUUID(),path=join(folder,name+"-"+id+".json");
+  writeFileSync(path,content,{encoding:"utf8",flag:"wx",mode:0o600});
+  renameSync(file,join(folder,name+"-"+id+".sqlite"));return {path};
+ });
+ handler("novel:archiveProject",async a=>{
+  const id=requireString(a?.id,100);
+  if(a.approved!==true||id==="legacy"||id===project||!library.ids().includes(id))throw Error("Only an inactive non-legacy project can be archived");
+  if(!(await confirmInWindow({title:"归档小说工程",action:"归档工程",destructive:true,message:"将所选小说移出本地书架？",detail:"会保留完整工程目录和所有分支 JSON 备份，可通过恢复整本小说重新打开。"})))return null;
+  const source=library.path(id),archiveDir=join(root,"archived-projects");mkdirSync(archiveDir,{recursive:true,mode:0o700});
+  const names=["main",...readdirSync(join(source,"branches")).filter(n=>n.endsWith(".sqlite")).map(n=>n.slice(0,-7))];
+  const branches=names.map(name=>{if(!validBranchName(name))throw Error("Invalid archived branch");const path=name==="main"?join(source,"novel.sqlite"):join(source,"branches",name+".sqlite");const db=new NovelStore(path);try{return {name,archive:db.archiveRows()};}finally{db.close();}});
+  const titleFile=join(source,"title.txt"),title=existsSync(titleFile)?readFileSync(titleFile,"utf8"):id,content=JSON.stringify(parseBookArchive({format:"novel-runtime/book-v1",title,activeBranch:"main",branches}));
+  if(Buffer.byteLength(content)>100000000)throw Error("Book archive exceeds 100 MB");
+  const key=id+"-"+randomUUID(),path=join(archiveDir,key+".json");
+  writeFileSync(path,content,{encoding:"utf8",flag:"wx",mode:0o600});
+  renameSync(source,join(archiveDir,key));return {path};
  });
  handler("novel:exportChapter",async n=>{if(!Number.isSafeInteger(n)||n<1)throw Error("Invalid chapter number");const chapter=store.chapter(n);if(!chapter)throw Error("Unknown chapter");const r=await dialog.showSaveDialog(win,{defaultPath:"chapter-"+n+".md",filters:[{name:"Markdown",extensions:["md"]}]});if(r.canceled||!r.filePath)return false;writeFileSync(r.filePath,"# "+chapter.title+"\n\n"+chapter.body,"utf8");return true;});
  handler("novel:export",async()=>{const r=await dialog.showSaveDialog(win,{defaultPath:"novel.md",filters:[{name:"Markdown",extensions:["md"]}]});if(r.canceled||!r.filePath)return false;writeFileSync(r.filePath,store.chapters().map(c=>"# "+c.title+"\n\n"+c.body).join("\n\n"),"utf8");return true;});
