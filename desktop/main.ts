@@ -1,5 +1,6 @@
 import {app,BrowserWindow,ipcMain,shell,safeStorage,dialog} from "electron";
 import {join,dirname,basename} from "node:path";
+import {parseBookArchive} from "../src/book-archive.js";
 import {validBranchName} from "../src/branch-name.js";
 import {fileURLToPath} from "node:url";
 import {existsSync,mkdirSync,readFileSync,writeFileSync,renameSync,rmSync,readdirSync,statSync} from "node:fs";
@@ -300,6 +301,10 @@ if(instance)app.whenReady().then(()=>{
   if(!store.job(id))store.beginJob(id,{model:"manual"});store.setSetting("current-job",id);store.saveDraft("current",c);store.setJobStatus(id,"awaiting_approval");
   return {candidate:c,review:c.review,findings:auditCandidate(c,store.events(),projectConfig().minChars,projectConfig().maxChars,store.constraints())};
  });
+ handler("novel:revisionBatches",()=>store.revisionBatches());
+ handler("novel:rollbackBatch",a=>store.restoreRevisionBatch(a.id,a.revision,a.approved===true));
+ handler("novel:bookArchive",async()=>{const r=await dialog.showSaveDialog(win,{defaultPath:"novel-book.json",filters:[{name:"Novel Runtime book",extensions:["json"]}]});if(r.canceled||!r.filePath)return false;const branches=branchList().map(name=>{if(name===branch)return {name,archive:store.archiveRows()};const other=new NovelStore(branchPath(name));try{return {name,archive:other.archiveRows()};}finally{other.close();}});const content=JSON.stringify(parseBookArchive({format:"novel-runtime/book-v1",title:projectConfig().title,activeBranch:branch,branches}));if(Buffer.byteLength(content)>100000000)throw Error("Book archive exceeds 100 MB");const tmp=r.filePath+".tmp-"+randomUUID();try{writeFileSync(tmp,content,{encoding:"utf8",flag:"wx",mode:0o600});renameSync(tmp,r.filePath);}finally{rmSync(tmp,{force:true});}return true;});
+ handler("novel:bookRestore",async()=>{const r=await dialog.showOpenDialog(win,{properties:["openFile"],filters:[{name:"Novel Runtime book",extensions:["json"]}]});if(r.canceled||!r.filePaths[0])return false;const file=r.filePaths[0];if(statSync(file).size>100000000)throw Error("Book archive exceeds 100 MB");const book=parseBookArchive(JSON.parse(readFileSync(file,"utf8")));const id=library.create(),root=library.path(id);try{mkdirSync(join(root,"branches"),{recursive:true,mode:0o700});for(const b of book.branches){const path=b.name==="main"?join(root,"novel.sqlite"):join(root,"branches",b.name+".sqlite");const target=new NovelStore(path);try{target.restoreArchive(b.archive);}finally{target.close();}}writeFileSync(join(root,"title.txt"),book.title,"utf8");}catch(e){rmSync(root,{recursive:true,force:true});throw e;}openProject(id);if(book.activeBranch!=="main")openBranch(book.activeBranch);return true;});
  handler("novel:archive",async()=>{const r=await dialog.showSaveDialog(win,{defaultPath:"novel-archive.json",filters:[{name:"Novel Runtime archive",extensions:["json"]}]});if(r.canceled||!r.filePath)return false;const content=JSON.stringify(store.archiveRows());if(Buffer.byteLength(content)>100000000)throw Error("Archive exceeds 100 MB");const tmp=r.filePath+".tmp-"+randomUUID();try{writeFileSync(tmp,content,{encoding:"utf8",flag:"wx",mode:0o600});renameSync(tmp,r.filePath);}finally{rmSync(tmp,{force:true});}return true;});
  handler("novel:backup",async()=>{const r=await dialog.showSaveDialog(win,{defaultPath:"novel-project.json",filters:[{name:"Novel Runtime project",extensions:["json"]}]});if(r.canceled||!r.filePath)return false;writeFileSync(r.filePath,JSON.stringify(exportProject(store),null,2),"utf8");return true;});
  handler("novel:restore",async a=>{

@@ -11,6 +11,7 @@ import {parsePlan,planImpact,type PlanNode} from "./planner.js";
 import {parseChange,type Proposal} from "./proposals.js";
 import {parseStoryGraph,auditStoryGraph,emptyGraph,type StoryGraph} from "./story-graph.js";
 import {digestChapters,parseMemory,type MemorySummary} from "./memory.js";
+import {parseProjectConfig} from "./project-config.js";
 
 export interface WorkingCopy {number:number;title:string;body:string;revision:number;updatedAt:number;}
 export interface Chapter { number: number; title: string; body: string; }
@@ -37,6 +38,7 @@ export class NovelStore {
       CREATE INDEX IF NOT EXISTS chunks_parent ON chunks(parent);
       CREATE VIRTUAL TABLE IF NOT EXISTS chunk_search USING fts5(terms);
       CREATE TABLE IF NOT EXISTS plan_versions (id INTEGER PRIMARY KEY, payload TEXT NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS revision_batches (id INTEGER PRIMARY KEY, payload TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS canon_versions (id INTEGER PRIMARY KEY, chapter INTEGER NOT NULL, payload TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS copilot_messages (id INTEGER PRIMARY KEY, role TEXT NOT NULL, content TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS proposals (id TEXT PRIMARY KEY, payload TEXT NOT NULL, status TEXT NOT NULL);
@@ -61,7 +63,7 @@ export class NovelStore {
   close(){this.db.close();}
   // Logical branch archive: fixed schema, no SQL or credentials from the file.
   archiveRows(){
-    const tables={chapters:"number",documents:"id",events:"chapter,rowid",drafts:"id",jobs:"id",draft_versions:"id",model_usage:"id",plan_versions:"id",canon_versions:"id",copilot_messages:"id",proposals:"id"} as const;
+    const tables={chapters:"number",documents:"id",events:"chapter,rowid",drafts:"id",jobs:"id",draft_versions:"id",model_usage:"id",plan_versions:"id",canon_versions:"id",revision_batches:"id",copilot_messages:"id",proposals:"id"} as const;
     const rows:Record<string,unknown[]>={};for(const [table,order] of Object.entries(tables))rows[table]=this.db.prepare("SELECT * FROM "+table+" ORDER BY "+order).all();
     const keys=["project-config","entities","constraints","volumes","outline-v1","story-graph","memory-v1","history-review","working-copy","current-job","skill-modules","copilot-trace","copilot-writing-task","forked-at"];
     rows.settings=keys.flatMap(key=>{const value=this.getSetting(key);return value===undefined?[]:[{key,value}];});
@@ -71,20 +73,23 @@ export class NovelStore {
     if(!raw||typeof raw!=="object"||Array.isArray(raw))throw Error("Invalid archive");
     const a=raw as {format?:unknown;revision?:unknown;rows?:Record<string,unknown>};
     if(a.format!=="novel-runtime/archive-v1"||typeof a.revision!=="number"||!Number.isSafeInteger(a.revision)||a.revision<0||!a.rows||typeof a.rows!=="object")throw Error("Invalid archive header");
-    const columns={chapters:["number","title","body","digest"],documents:["id","title","body","required","status","category","effective_chapter"],events:["id","chapter","payload"],drafts:["id","payload"],jobs:["id","input","status","stages"],draft_versions:["id","chapter","payload","created"],model_usage:["id","job","stage","model","input","output","total","at"],plan_versions:["id","payload","created"],canon_versions:["id","chapter","payload","created"],copilot_messages:["id","role","content","created"],proposals:["id","payload","status"],settings:["key","value"]};
+    const columns={chapters:["number","title","body","digest"],documents:["id","title","body","required","status","category","effective_chapter"],events:["id","chapter","payload"],drafts:["id","payload"],jobs:["id","input","status","stages"],draft_versions:["id","chapter","payload","created"],model_usage:["id","job","stage","model","input","output","total","at"],plan_versions:["id","payload","created"],canon_versions:["id","chapter","payload","created"],revision_batches:["id","payload","created"],copilot_messages:["id","role","content","created"],proposals:["id","payload","status"],settings:["key","value"]};
     const keys=new Set(["project-config","entities","constraints","volumes","outline-v1","story-graph","memory-v1","history-review","working-copy","current-job","skill-modules","copilot-trace","copilot-writing-task","forked-at"]);
     if(Object.keys(a.rows).some(k=>!Object.hasOwn(columns,k)))throw Error("Unknown archive table");
     this.db.exec("BEGIN IMMEDIATE");
     try{
       if(this.revision()!==0||this.chapterCount()||this.documents().length||this.db.prepare("SELECT id FROM jobs LIMIT 1").get()||this.db.prepare("SELECT id FROM drafts LIMIT 1").get())throw Error("Restore requires empty branch");
       for(const [table,fields] of Object.entries(columns)){
-        const rows=a.rows[table];if(!Array.isArray(rows)||rows.length>1000000)throw Error("Invalid archive table "+table);
+        const rows=a.rows[table]??(table==="revision_batches"?[]:undefined);if(!Array.isArray(rows)||rows.length>1000000)throw Error("Invalid archive table "+table);
         const insert=this.db.prepare("INSERT INTO "+table+"("+fields.join(",")+") VALUES("+fields.map(()=>"?").join(",")+")");
         for(const item of rows){
           if(!item||typeof item!=="object"||Array.isArray(item)||Object.keys(item).length!==fields.length||fields.some(k=>!Object.hasOwn(item,k)))throw Error("Invalid archive row "+table);
           const r=item as Record<string,unknown>;
           if(table==="settings"&&!keys.has(String(r.key)))throw Error("Forbidden archive setting");
           const vals=fields.map(k=>{const v=r[k];if(v===null&&table==="model_usage"&&k==="job")return null;if(typeof v==="string"&&v.length<=30000000)return v;if(typeof v==="number"&&Number.isSafeInteger(v))return v;throw Error("Invalid archive field "+k);});
+          if(table==="jobs"&&!["pending","running","failed","awaiting_approval","committed","discarded"].includes(String(r.status)))throw Error("Invalid archived job status");
+          if(table==="copilot_messages"&&!["user","assistant"].includes(String(r.role)))throw Error("Invalid archived message role");
+          if(table==="proposals"&&!["pending","accepted","rejected"].includes(String(r.status)))throw Error("Invalid archived proposal status");
           for(const k of ["payload","input","stages"])if(fields.includes(k))JSON.parse(String(r[k]));
           insert.run(...vals);
         }
@@ -94,7 +99,8 @@ export class NovelStore {
       const events=this.events();
       for(const e of events)if(e.status!=="canonical"||e.source.chapterId!==String(e.chapter)||!chapters[e.chapter-1]?.body.includes(e.source.quote))throw Error("Invalid archive evidence");
       projectNarrative(events);
-      this.constraints();this.entities();this.volumes();this.plan();this.summaries();
+      this.constraints();this.entities();this.volumes();this.plan();this.summaries();const config=this.getSetting("project-config");if(config)parseProjectConfig(JSON.parse(config));
+      const review=this.pendingHistoryReview();if(!Array.isArray(review)||review.some(n=>!Number.isSafeInteger(n)||n<1||n>chapters.length))throw Error("Invalid archived review queue");
       if(auditStoryGraph(this.storyGraph(),n=>chapters[n-1]?.body,chapters.length).some(i=>i.severity==="error"))throw Error("Invalid archive story graph");
       const current=this.getSetting("current-job");if(current&&!this.job(current))throw Error("Missing archived job");
       const w=this.workingCopy();if(w&&(w.number!==chapters.length+1||typeof w.body!=="string"||typeof w.title!=="string"))throw Error("Invalid archived working copy");
@@ -299,6 +305,8 @@ export class NovelStore {
     this.db.exec("BEGIN IMMEDIATE");
     try{
       const impact=this.batchImpact(candidates,revision,graphInput),previous=this.events();
+      const originals=candidates.map(c=>({chapter:this.chapter(c.chapter.number)!,events:previous.filter(e=>e.chapter===c.chapter.number).map(e=>({...e,status:"draft" as const})),expectedRevision:revision}));
+      this.db.prepare("INSERT INTO revision_batches(payload,created) VALUES(?,?)").run(JSON.stringify({before:originals,graph:this.storyGraph(),after:candidates.map(c=>c.chapter),revision}),Date.now());
       for(const c of candidates){
         const n=c.chapter.number,old=this.chapter(n)!;
         this.db.prepare("INSERT INTO canon_versions(chapter,payload,created) VALUES(?,?,?)").run(n,JSON.stringify({chapter:old,events:previous.filter(e=>e.chapter===n).map(e=>({...e,status:"draft"})),expectedRevision:revision}),Date.now());
@@ -314,6 +322,17 @@ export class NovelStore {
       this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");
       return {chapters:impact.chapters,affected:impact.affected,review:impact.review};
     }catch(e){this.db.exec("ROLLBACK");throw e;}
+  }
+  revisionBatches(){
+    return this.db.prepare("SELECT id,payload,created FROM revision_batches ORDER BY id DESC LIMIT 100").all().map(r=>{const data=JSON.parse(String(r.payload));return {id:Number(r.id),created:Number(r.created),chapters:(data.before as Candidate[]).map(c=>c.chapter.number),revision:Number(data.revision)};});
+  }
+  restoreRevisionBatch(id:number,expectedRevision:number,approved:boolean){
+    if(approved!==true||!Number.isSafeInteger(id)||expectedRevision!==this.revision())throw Error("Confirm current rollback");
+    const row=this.db.prepare("SELECT id,payload FROM revision_batches ORDER BY id DESC LIMIT 1").get();
+    if(!row||Number(row.id)!==id)throw Error("Only the latest revision batch can be reverted directly");
+    const data=JSON.parse(String(row.payload)) as {before:Candidate[];graph:StoryGraph;after:Chapter[]};
+    for(const c of data.after)if(JSON.stringify(this.chapter(c.number))!==JSON.stringify(c))throw Error("Chapter changed since this batch");
+    return this.reviseBatch(data.before.map(c=>({...c,expectedRevision})),expectedRevision,true,data.graph);
   }
   reviseCanon(candidate:Candidate,approved:boolean){
     const result=this.reviseBatch([candidate],candidate.expectedRevision,approved);
