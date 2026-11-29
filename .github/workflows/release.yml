@@ -1,0 +1,86 @@
+name: Trusted Windows Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: novel-runtime-release
+  cancel-in-progress: false
+jobs:
+  test:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: npm run install:electron
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run demo
+      - run: npm run build
+      - run: xvfb-run -a npm run test:e2e
+  windows:
+    needs: test
+    runs-on: windows-latest
+    env:
+      NR_UPDATE_PUBLIC_KEY: ${{ vars.NR_UPDATE_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - shell: bash
+        run: test -n "$NR_UPDATE_PUBLIC_KEY"
+      - run: npm ci --no-audit --no-fund
+      - run: npm run install:electron
+      - run: npm run package:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-release-input
+          path: |
+            release/*.exe
+            release/*.blockmap
+            release/latest.yml
+          if-no-files-found: error
+  publish:
+    needs: windows
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-release-input
+          path: release
+      - name: Sign immutable artifact manifest
+        env:
+          NR_UPDATE_PRIVATE_KEY: ${{ secrets.NR_UPDATE_PRIVATE_KEY }}
+          NR_UPDATE_PUBLIC_KEY: ${{ vars.NR_UPDATE_PUBLIC_KEY }}
+        run: node scripts/sign-update.mjs release
+      - name: Publish verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./package.json").version')"
+          tag="v$version"
+          test -f "release/Novel-Runtime-Setup-$version.exe"
+          test -f "release/Novel-Runtime-Setup-$version.exe.blockmap"
+          test -f "release/Novel-Runtime-Portable-$version.exe"
+          if gh release view "$tag" >/dev/null 2>&1; then echo "Release already exists; refusing overwrite"; exit 1; fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then echo "Tag already exists; refusing overwrite"; exit 1; fi
+          gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Novel Runtime $version" --notes "Verified Windows x64 installer and portable package. Update manifest signed with the project release key." release/*.exe release/*.blockmap release/latest.yml release/update-manifest.json release/update-manifest.sig
+          if [[ "$version" == *-* ]]; then
+            gh release edit "$tag" --draft=false --prerelease
+          else
+            gh release edit "$tag" --draft=false --latest
+          fi

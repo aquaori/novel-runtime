@@ -15,3 +15,7 @@
 - Real RC.2 run 27222984: 15/16 passed, live-harness blocked by initial-state preconditions. Fix separates observed previous values from confirmed database guards and passes explicit state snapshot to extraction. Durable events prioritized; only explicitly transient unknown unprotected state chains may be excluded.
 - Per-task length presets/explicit ranges, frozen candidate budget and consistent audit; range conflicts rejected before generation.
 - Historical ZIP/JSON import, exact case selection, source run lineage and direct failure findings. Regression fixture derived from actual five synthetic extraction events. Real model revalidation remains required.
+
+## RC.4 update infrastructure
+
+NSIS + portable builds, signed manifest verification, channels, background download/explicit installation, SQLite snapshots and trusted-main release workflow. Release keys must be configured by owner. No release-to-release real Windows update has yet been verified.

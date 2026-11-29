@@ -1,0 +1,17 @@
+import {readFileSync,writeFileSync,statSync,createReadStream} from "node:fs";
+import {join} from "node:path";
+import {createHash,createPrivateKey,createPublicKey,sign,verify} from "node:crypto";
+const dir=process.argv[2]??"release",version=JSON.parse(readFileSync("package.json","utf8")).version;
+if(!/^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/.test(version))throw Error("Invalid release version");
+if(!process.env.NR_UPDATE_PRIVATE_KEY||!process.env.NR_UPDATE_PUBLIC_KEY)throw Error("Release signing keys missing");
+const key=createPrivateKey(process.env.NR_UPDATE_PRIVATE_KEY),pub=createPublicKey(process.env.NR_UPDATE_PUBLIC_KEY);
+if(key.asymmetricKeyType!=="ed25519"||pub.asymmetricKeyType!=="ed25519"||!createPublicKey(key).export({format:"der",type:"spki"}).equals(pub.export({format:"der",type:"spki"})))throw Error("Release signing keys do not match");
+const file="Novel-Runtime-Setup-"+version+".exe",path=join(dir,file),size=statSync(path).size;
+if(size<1||size>1024*1024*1024)throw Error("Invalid release installer size");
+const hash=createHash("sha512");for await(const part of createReadStream(path))hash.update(part);
+const sha512=hash.digest("base64"),metadata=readFileSync(join(dir,"latest.yml"));
+if(metadata.length>65536||!metadata.toString("utf8").includes(file)||!metadata.toString("utf8").includes(sha512))throw Error("Builder metadata does not match release artifact");
+const manifest=Buffer.from(JSON.stringify({schema:1,repository:"aquaori/novel-runtime",version,channel:version.includes("-")?"preview":"stable",file,size,sha512,metadataSha512:createHash("sha512").update(metadata).digest("base64")}));
+const signature=sign(null,manifest,key);if(!verify(null,manifest,pub,signature))throw Error("Signature self-check failed");
+writeFileSync(join(dir,"update-manifest.json"),manifest);writeFileSync(join(dir,"update-manifest.sig"),signature);
+console.log("Verified signed update manifest for "+version);

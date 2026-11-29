@@ -42,3 +42,7 @@ npm run package:win
 ## 本地自动化验收
 
 从侧栏打开 Lab Runner，选择离线、标准或深度验收。完整源码测试可执行 `npm run lab:source -- ./lab-output`。详见 [Lab Runner 使用说明](docs/LAB-RUNNER.md)。
+
+## 应用内更新
+
+Windows 安装版使用 GitHub Releases + Ed25519 签名清单。首次配置发布密钥及安装说明见 [应用更新](docs/UPDATES.md)。普通 CI 便携版不启用更新安装。

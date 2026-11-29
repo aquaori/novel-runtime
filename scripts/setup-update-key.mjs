@@ -1,0 +1,12 @@
+import {generateKeyPairSync} from "node:crypto";
+import {mkdirSync,writeFileSync,existsSync} from "node:fs";
+import {homedir} from "node:os";
+import {join} from "node:path";
+const dir=join(homedir(),".novel-runtime-release-key"),priv=join(dir,"private.pem"),pub=join(dir,"public.pem");
+if(existsSync(priv)||existsSync(pub))throw Error("Key already exists; do not overwrite an existing update trust root.");
+mkdirSync(dir,{recursive:true,mode:0o700});
+const pair=generateKeyPairSync("ed25519");
+writeFileSync(priv,pair.privateKey.export({type:"pkcs8",format:"pem"}),{mode:0o600,flag:"wx"});
+writeFileSync(pub,pair.publicKey.export({type:"spki",format:"pem"}),{mode:0o644,flag:"wx"});
+console.log("Created release key files outside repository: "+dir);
+console.log("Keep private.pem secret and backed up. Configure GitHub environment release secret NR_UPDATE_PRIVATE_KEY and repository variable NR_UPDATE_PUBLIC_KEY from these files. Never commit the private key.");
