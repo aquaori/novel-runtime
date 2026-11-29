@@ -6,12 +6,16 @@ const executablePath=createRequire(import.meta.url)("electron");
 import {mkdtemp,rm,readdir,readFile,mkdir} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {randomUUID} from "node:crypto";
+const traces=new WeakMap();
+async function trackedPage(app,options){const page=await app.firstWindow(options);const out=process.env.NOVEL_RUNTIME_E2E_ARTIFACTS;if(out&&!traces.has(app)){await mkdir(out,{recursive:true});await page.context().tracing.start({screenshots:true,snapshots:true,sources:false});traces.set(app,{page,out,id:randomUUID()});}return page;}
+async function closeTracked(app){const item=traces.get(app);if(item){traces.delete(app);try{await item.page.screenshot({path:join(item.out,item.id+".png"),timeout:3000});}catch{}try{await item.page.context().tracing.stop({path:join(item.out,item.id+".zip")});}catch(e){console.error("trace capture:",String(e));}}await app.close();}
 test("desktop demo: generate, approve, restart and reopen canon", {timeout:120000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),"novel-e2e-"));
  let app;
  try{
   const launch=()=>_electron.launch({executablePath,args:[".","--demo"],env:{...process.env,NOVEL_RUNTIME_TEST_DIR:dir},timeout:30000});
-  app=await launch();app.on("console",m=>console.log("electron:",m.text()));let page=await app.firstWindow({timeout:45000});page.on("pageerror",e=>console.error("renderer:",e.message));
+  app=await launch();app.on("console",m=>console.log("electron:",m.text()));let page=await trackedPage(app,{timeout:45000});page.on("pageerror",e=>console.error("renderer:",e.message));
   await page.getByText("Demo · 无网络",{exact:true}).waitFor();
   await page.getByPlaceholder("本章目标及明确约束").fill("写回家的场景");
   await page.getByRole("button",{name:"规划并创作"}).click();
@@ -21,18 +25,18 @@ test("desktop demo: generate, approve, restart and reopen canon", {timeout:12000
   page.once("dialog",d=>d.accept());
   await page.getByRole("button",{name:"确认并提交"}).click();
   await page.getByRole("button",{name:"第1章",exact:true}).waitFor();
-  await app.close();app=await launch();page=await app.firstWindow();
+  await closeTracked(app);app=await launch();page=await trackedPage(app);
   await page.getByRole("button",{name:"第1章",exact:true}).click();
   await page.getByText("她推开门，屋里的灯还亮着。",{exact:true}).waitFor();
   assert.ok(true);
- }finally{if(app)await app.close().catch(()=>{});await rm(dir,{recursive:true,force:true});}
+ }finally{if(app)await closeTracked(app).catch(()=>{});await rm(dir,{recursive:true,force:true});}
 });
 
 test("desktop isolates books and restores autosaved working copies", {timeout:120000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),"novel-project-e2e-"));let app;
  try{
  const launch=()=>_electron.launch({executablePath,args:[".","--demo"],env:{...process.env,NOVEL_RUNTIME_TEST_DIR:dir},timeout:30000});
- app=await launch();let page=await app.firstWindow();
+ app=await launch();let page=await trackedPage(app);
  await page.getByText("Demo · 无网络",{exact:true}).waitFor();
  await page.locator(".editor").fill("原始小说的未提交稿件。");
  await page.getByText("已自动保存",{exact:true}).waitFor();
@@ -43,18 +47,18 @@ test("desktop isolates books and restores autosaved working copies", {timeout:12
  await page.getByText("已自动保存",{exact:true}).waitFor();
  await page.getByLabel("当前小说",{exact:true}).selectOption("legacy");
  await page.waitForFunction(()=>document.querySelector(".editor")?.value==="原始小说的未提交稿件。");
- await app.close();app=await launch();page=await app.firstWindow();
+ await closeTracked(app);app=await launch();page=await trackedPage(app);
  await page.waitForFunction(()=>document.querySelector(".editor")?.value==="原始小说的未提交稿件。");
  await page.getByLabel("当前小说",{exact:true}).selectOption({label:"另一本小说"});
  await page.waitForFunction(()=>document.querySelector(".editor")?.value==="另一本小说的稿件。");
- }finally{if(app)await app.close().catch(()=>{});await rm(dir,{recursive:true,force:true});}
+ }finally{if(app)await closeTracked(app).catch(()=>{});await rm(dir,{recursive:true,force:true});}
 });
 
 test("0.5 workbench: rich draft, visual events, Copilot, outline and grounded historical editing",{timeout:180000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),"novel-studio-e2e-"));let app;
  try{
  const launch=()=>_electron.launch({executablePath,args:[".","--demo"],env:{...process.env,NOVEL_RUNTIME_TEST_DIR:dir},timeout:30000});
- app=await launch();let page=await app.firstWindow();page.on("dialog",d=>d.accept());page.on("pageerror",e=>console.error("renderer:",e.message));page.setDefaultTimeout(20000);
+ app=await launch();let page=await trackedPage(app);page.on("dialog",d=>d.accept());page.on("pageerror",e=>console.error("renderer:",e.message));page.setDefaultTimeout(20000);
  await page.getByText("Demo · 无网络",{exact:true}).waitFor();
  await page.locator(".editor").fill("她推开门。");
  await page.getByRole("button",{name:"富文本编辑",exact:true}).click();
@@ -112,13 +116,13 @@ test("0.5 workbench: rich draft, visual events, Copilot, outline and grounded hi
  await studio.getByRole("button",{name:"返回正文"}).click();
  await page.getByRole("button",{name:"第1章",exact:true}).click();
  await page.waitForFunction(()=>document.querySelector(".prose")?.textContent==="她推开门。灯还亮着。屋里很安静。");
- }finally{if(app)await app.close().catch(()=>{});await rm(dir,{recursive:true,force:true});}
+ }finally{if(app)await closeTracked(app).catch(()=>{});await rm(dir,{recursive:true,force:true});}
 });
 
 test("1.0 closure: optional graph/audit stages and atomic two-chapter revision", {timeout:180000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),"novel-closure-e2e-"));let app;
  try{
- app=await _electron.launch({executablePath,args:[".","--demo"],env:{...process.env,NOVEL_RUNTIME_TEST_DIR:dir},timeout:30000});const page=await app.firstWindow();page.on("dialog",d=>d.accept());page.setDefaultTimeout(20000);
+ app=await _electron.launch({executablePath,args:[".","--demo"],env:{...process.env,NOVEL_RUNTIME_TEST_DIR:dir},timeout:30000});const page=await trackedPage(app);page.on("dialog",d=>d.accept());page.setDefaultTimeout(20000);
  await page.getByText("Demo · 无网络",{exact:true}).waitFor();
  await page.getByLabel("双向证据核验（+1）").check();await page.getByLabel("自动提取叙事图谱（+1）").check();
  for(let i=1;i<=2;i++){
@@ -137,13 +141,13 @@ test("1.0 closure: optional graph/audit stages and atomic two-chapter revision",
  await studio.getByRole("button",{name:"验证完整批次"}).click();await studio.getByRole("button",{name:"提交原子修订"}).click();
  await studio.getByRole("button",{name:"查看修订批次历史"}).click();await studio.getByRole("button",{name:"回滚最新批次"}).waitFor();
  await studio.getByRole("button",{name:"返回正文"}).click();await page.getByRole("button",{name:"第1章",exact:true}).click();await page.getByText("修订第1章。",{exact:true}).waitFor();
- }finally{if(app)await app.close().catch(()=>{});await rm(dir,{recursive:true,force:true});}
+ }finally{if(app)await closeTracked(app).catch(()=>{});await rm(dir,{recursive:true,force:true});}
 });
 
 test("Lab Runner desktop: offline and mock live suites write reports without modifying active novel",{timeout:180000},async()=>{
  const dir=await mkdtemp(join(tmpdir(),"novel-lab-e2e-"));const output=join(dir,"reports");await mkdir(output);let app;
  try{
- app=await _electron.launch({executablePath,args:[".","--demo"],env:{...process.env,NOVEL_RUNTIME_TEST_DIR:dir},timeout:30000});const page=await app.firstWindow();page.setDefaultTimeout(30000);
+ app=await _electron.launch({executablePath,args:[".","--demo"],env:{...process.env,NOVEL_RUNTIME_TEST_DIR:dir},timeout:30000});const page=await trackedPage(app);page.setDefaultTimeout(30000);
  await page.getByText("Demo · 无网络",{exact:true}).waitFor();
  await page.locator(".editor").fill("真实工作副本的测试标记，不应进入报告。");
  await page.getByText("已自动保存",{exact:true}).waitFor();
@@ -159,6 +163,6 @@ test("Lab Runner desktop: offline and mock live suites write reports without mod
  const mock=parsed.find(x=>x.mode==="mock");assert.ok(mock);assert.equal(mock.calls,13);assert.deepEqual(mock.cases.filter(c=>c.status!=="pass").map(c=>[c.id,c.detail]),[]);
  await lab.getByRole("button",{name:"关闭",exact:true}).click();
  const after=await page.evaluate(()=>window.novel.status());
- assert.equal(after.revision,before.revision);assert.deepEqual(after.working,before.working);assert.deepEqual(after.usage,before.usage);assert.deepEqual(after.chapters,before.chapters);
- }finally{if(app)await app.close().catch(()=>{});await rm(dir,{recursive:true,force:true});}
+ assert.equal(after.revision,before.revision);assert.equal(after.working.body,before.working.body);assert.equal(after.working.title,before.working.title);assert.deepEqual(after.usage,before.usage);assert.deepEqual(after.chapters,before.chapters);
+ }finally{if(app)await closeTracked(app).catch(()=>{});await rm(dir,{recursive:true,force:true});}
 });

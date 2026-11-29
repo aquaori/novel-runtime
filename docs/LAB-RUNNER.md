@@ -14,7 +14,7 @@ npm ci
 npm run install:electron
 npm run lab:source -- ./lab-output
 ```
-在无图形环境 Linux 使用 xvfb-run。Runner 顺序执行 typecheck、完整单元/集成测试、CLI demo、构建及 Playwright 桌面 E2E，分别记录退出码、耗时、日志。便携包不包含源码或 Playwright 开发依赖，因此内置离线套件是核心业务烟测，不能替代完整源码 E2E。所有 E2E 使用 Demo 独立临时目录。
+在无图形环境 Linux 使用 xvfb-run。Runner 顺序执行 typecheck、完整单元/集成测试、CLI demo、构建及 Playwright 桌面 E2E，分别记录退出码、耗时、日志及 Playwright trace ZIP 和窗口截图（正常关闭时保存，进程硬崩溃时可能无法获取完整轨迹）。便携包不包含源码或 Playwright 开发依赖，因此内置离线套件是核心业务烟测，不能替代完整源码 E2E。所有 E2E 使用 Demo 独立临时目录。
 
 ## 判定边界
 - pass：对应断言通过，不代表完整产品无缺陷。fail：断言或运行失败。skip：预算不足。blocked：取消或服务端授权/限额中断。

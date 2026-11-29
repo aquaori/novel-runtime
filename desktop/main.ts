@@ -238,7 +238,7 @@ if(instance)app.whenReady().then(()=>{
     return provider(config.model).generate(req);
    }}:new ResponsesProvider(access,config.model,fetch,controller?.signal,undefined,usage):undefined,
    onCase:id=>progress("lab:"+id),
-   onUpdate:r=>{writeLabReport(out,r);if(!win.isDestroyed())win.webContents.send("novel:labProgress",{calls:r.calls,cases:r.cases.map(({data,...c})=>c),status:r.status});}
+   onUpdate:r=>{writeLabReport(out,r);if(!win.isDestroyed())win.webContents.send("novel:labProgress",{path:out,calls:r.calls,cases:r.cases.map(({data,...c})=>c),status:r.status});}
   });
   return {path:out,report:{...report,samples:report.samples.map(s=>({id:s.id,body:""})),cases:report.cases.map(({data,...c})=>c),requests:report.requests.map(({outputPreview,...r})=>r),mapping:[]}};
  });

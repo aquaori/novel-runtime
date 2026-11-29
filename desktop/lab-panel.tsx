@@ -1,6 +1,6 @@
 import React,{useEffect,useState} from "react";
 import type {LabSuite,LabConfig,LabReport,LabCase} from "../src/lab.js";
-type Progress={calls:number;cases:LabCase[];status:LabReport["status"]};
+type Progress={path?:string;calls:number;cases:LabCase[];status:LabReport["status"]};
 export interface LabApi{labRun(a:LabConfig):Promise<{path:string;report:LabReport}|null>;onLabProgress(fn:(data:Progress)=>void):()=>void;cancel():Promise<boolean>;}
 const items:{id:LabSuite;label:string;desc:string;cost:number}[]=[
  {id:"offline",label:"离线核心回归",desc:"远程伏笔、状态事务、知识边界、档案、无效输出、SSE 和断点恢复",cost:0},
@@ -24,7 +24,7 @@ export function LabPanel({api,model,demo,hasSkill,onClose,run,busy,stage}:{api:L
  {suites.includes("benchmark")&&<label className="checkRow"><input type="checkbox" checked={imported} disabled={busy} onChange={e=>setImported(e.target.checked)}/>允许对照实验使用当前已导入的标准 Skill（不含深读参考）</label>}
  <p>所选用例预计上限 {ceiling} 次，硬上限 {maxCalls} 次。额度不足时跳过或停止真实请求；模拟故障不会故意消耗额度。</p>
  <button className="primary" disabled={busy||!suites.length||ceiling>maxCalls||ceiling>0&&!model||suites.includes("benchmark")&&!imported} onClick={()=>run(async()=>{setError("");setResult(null);setProgress(null);try{const r=await api.labRun({suites,maxCalls,model:ceiling?model:"",includeImportedSkill:imported&&suites.includes("benchmark")});if(r)setResult(r);}catch(e){setError(e instanceof Error?e.message:String(e));}})}>运行验收</button>
- {busy&&<p role="status">{stage} · 已发起 {progress?.calls??0} 次请求</p>}{error&&<p role="alert" className="error">{error}</p>}
+ {busy&&<p role="status">{stage} · 已发起 {progress?.calls??0} 次请求</p>}{progress?.path&&!result&&<p>报告目录：{progress.path}</p>}{error&&<p role="alert" className="error">{error}</p>}
  {progress&&<section><h3>用例结果</h3><p>{progress.cases.filter(c=>c.status==="pass").length} 通过 / {progress.cases.length} 已记录</p>{progress.cases.map(c=><div className="studioCard" key={c.id}><b>{labels[c.status]} · {c.id}</b><p>{c.detail} · {c.ms} ms · {c.calls} 次</p></div>)}</section>}
  {result&&<section className="notice"><h3>报告已保存</h3><p>{result.path}</p><p>将 REPORT.md 和 private/report.json 发给开发者；写作盲评仅提供 blind 目录。</p><p>服务端返回用量：{result.report.requests.reduce((n,r)=>n+(r.usage?.totalTokens??0),0)} tokens（{result.report.requests.filter(r=>r.usage).length} 次有用量数据，缺失不等于零）。</p></section>}
  </div></section></div>;
