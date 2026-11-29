@@ -103,6 +103,8 @@ export class NovelStore {
       const review=this.pendingHistoryReview();if(!Array.isArray(review)||review.some(n=>!Number.isSafeInteger(n)||n<1||n>chapters.length))throw Error("Invalid archived review queue");
       if(auditStoryGraph(this.storyGraph(),n=>chapters[n-1]?.body,chapters.length).some(i=>i.severity==="error"))throw Error("Invalid archive story graph");
       const current=this.getSetting("current-job");if(current&&!this.job(current))throw Error("Missing archived job");
+      for(const row of this.db.prepare("SELECT id,chapter,payload FROM events").all()){const e=JSON.parse(String(row.payload));if(e.id!==row.id||e.chapter!==row.chapter)throw Error("Archive event row mismatch");}
+      const modules=this.getSetting("skill-modules");if(modules){const parsed=JSON.parse(modules);if(!Array.isArray(parsed)||parsed.length>100||parsed.some(m=>!m||typeof m.id!=="string"||typeof m.text!=="string"||m.text.length>512000||!Array.isArray(m.stages)||!Array.isArray(m.scenes)||!Number.isFinite(m.priority)))throw Error("Invalid archived Skill modules");}
       const w=this.workingCopy();if(w&&(w.number!==chapters.length+1||typeof w.body!=="string"||typeof w.title!=="string"))throw Error("Invalid archived working copy");
       const d=this.loadDraft("current");if(d&&(d.chapter.number!==chapters.length+1||!Array.isArray(d.events)||typeof d.chapter.body!=="string"))throw Error("Invalid archived draft");
       for(const doc of this.documents()){if(!doc.id||/^(chapter:|state:|runtime-|chunk:)/.test(doc.id)||!doc.body.trim())throw Error("Invalid archive document");this.index(doc.id,doc.title+"\n"+doc.body);}

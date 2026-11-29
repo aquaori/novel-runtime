@@ -1,4 +1,4 @@
-# Architecture · 0.5
+# Architecture · 1.0 RC
 
 ## Runtime and authority
 
@@ -37,3 +37,11 @@ Approved chapter-range memories have source fingerprints and stale summaries are
 ## Desktop author studio
 
 Separate workspace for Copilot, outline, graph, rule metadata, memory, historical revisions and trace. Rich editor is an explicit Tiptap Markdown conversion with diff approval; raw Markdown remains authoritative and unsupported formatting can normalize. No network access from renderer. All filesystem/database/model actions use allowlisted IPC and main-process validation. The UI is an initial visual implementation, not an accessibility-audited final design.
+
+## 1.0 closure
+
+A historical revision batch accepts up to 50 chapters, verifies all resulting event preconditions and graph evidence against a prospective full history, and replaces chapters, indexes and projections in a single SQLite transaction. Original text, events and graph are archived. Direct rollback is restricted to the latest batch with unchanged graph and chapter bodies; it creates a new revision. Unedited downstream chapters enter the review queue.
+
+Logical archive-v1 stores a fixed table/setting allowlist, including drafts, stage journals, versions, messages, proposals and Skill text. Book-v1 wraps all branches; restore targets a new branch or book. SQL is fixed and values bound. Account vault, absolute Skill source paths and derived vector/index caches are excluded. JSON archives are plaintext and limited to 100 MB.
+
+Optional semantic verification checks exact quotes from both current manuscript and selected context; proposals remain advisory. Optional graph extraction and verification have independent persisted checkpoints and explicit call costs. One-call targeted revision uses a unique selected span with neighboring prose, saving only a working copy. Retrieval filters unavailable knowledge before ranking, reuses expanded query computation and suppresses exact duplicate optional text. Synthetic 1000-chapter test exercises retrieval and archive restoration, not real long-form inference.

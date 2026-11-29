@@ -1,8 +1,7 @@
-# Progress · 0.5.0 release candidate
+# Progress · 1.0.0-rc.1
 
-- Baseline cb1af87: 0.2 CI Linux and Windows succeeded.
-- Roadmap docs/VISION-0.5.md; development stays on feat/foundation, PR #1 draft.
-- 0.3–0.5 implementation spans outline, Copilot/proposals, historical revisions, story graph, memories, adaptive profiles, author studio, Tiptap and visual forms.
-- CI 46188248369 (b852c65): typecheck, all 52 unit/integration tests, CLI demo and build passed. 2 of 3 desktop E2E passed; new integrated lifecycle E2E timed out waiting for the offline initialization proposal because its demo provider matched the old prompt. Corrected in release-candidate commit; final CI pending.
-- Dependency lock derived from actual CI npm install (433 packages), restored npm ci. Version 0.5.0 marks the development candidate, not a signed or published release.
-- Real SIWC generation, real local embeddings, literary evaluation and full Windows interactive acceptance remain unverified. Do not claim 1.0 or production-grade quality. Current backup excludes draft/version/chat/task history, and multi-chapter rewrite transactions are future work.
+- 0.5 baseline 001aa05: Linux tests and Windows package succeeded (CI 46188546151).
+- Functional closure plan: docs/RELEASE-1.0.md. Work on feat/foundation, draft PR #1.
+- Implemented cross-chapter atomic revision and rollback, full branch/book archives, double-evidence semantic proposals, optional journaled graph/semantic stages, retrieval eligibility and deduplication, quick passage editing, onboarding/shortcuts, synthetic 1000-chapter restoration and desktop E2E.
+- Earlier CI 46208206134 passed before the final book archive and rollback additions. Final RC CI must be checked before use; no formal release or signed package claimed.
+- Real account inference, literary quality, embedding behavior, Windows local use, independent security/accessibility audit and signed distribution are release gates.

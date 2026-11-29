@@ -61,7 +61,7 @@ function provider(model:string):ModelProvider{
 function validateModel(model:unknown){return requireString(model,200);}
 async function semantic(query:string){const cfg=projectConfig();if(!cfg.embeddingModel)return [];return store.semanticContext(query,cfg.recentChapters,new OllamaEmbedding(cfg.embeddingModel),controller?.signal);}
 function projectConfig(){const s=store.getSetting("project-config");return s?parseProjectConfig(JSON.parse(s)):defaultConfig;}
-function branchPath(name:string){if(!validBranchName(name))throw new Error("Invalid branch name");return name==="main"?join(projectRoot,"novel.sqlite"):join(projectRoot,"branches",name+".sqlite");}
+function branchPath(name:string){if(!validBranchName(name)||name.toLowerCase()==="main"&&name!=="main")throw new Error("Invalid branch name");return name==="main"?join(projectRoot,"novel.sqlite"):join(projectRoot,"branches",name+".sqlite");}
 function branchList(){return ["main",...readdirSync(join(projectRoot,"branches")).filter(n=>n.endsWith(".sqlite")).map(n=>n.slice(0,-7))];}
 function openBranch(name:string){const next=new NovelStore(branchPath(name));store?.close();store=next;branch=name;const saved=store.getSetting("skill-modules");modules=saved?JSON.parse(saved):baseline;}
 function openProject(id:string){const target=library.path(id);mkdirSync(join(target,"branches"),{recursive:true,mode:0o700});const previous=projectRoot;projectRoot=target;try{openBranch("main");project=id;}catch(e){projectRoot=previous;throw e;}}
@@ -82,6 +82,8 @@ if(instance)app.whenReady().then(()=>{
  session=vault.profiles.find(p=>p.registration.clientId===vault.activeId)?.session;
  }catch{session=undefined;vault={profiles:[]};}}
  win=new BrowserWindow({width:1280,height:860,webPreferences:{preload:join(dir,"preload.cjs"),contextIsolation:true,nodeIntegration:false,sandbox:true}});
+ win.webContents.session.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
+ win.webContents.session.setPermissionCheckHandler(()=>false);
  win.webContents.setWindowOpenHandler(()=>({action:"deny"}));
  win.webContents.on("will-navigate",event=>event.preventDefault());
  handler("novel:studioStatus",()=>{
@@ -169,7 +171,7 @@ if(instance)app.whenReady().then(()=>{
  const decision=await dialog.showMessageBox(win,{type:"warning",buttons:["取消","确认导入"],defaultId:0,cancelId:0,title:"导入正式章节",message:"按文件名自然排序追加 "+items.length+" 章？",detail:items.slice(0,10).map(x=>x.title).join("\n")+"\n导入不会自动提取人物或伏笔状态。"});
  if(decision.response!==1)return 0;store.importChapters(items,true);return items.length;
  });
- handler("novel:branch",a=>{const name=requireString(a.name,40);if(a.fork===true){const path=branchPath(name);if(existsSync(path))throw new Error("Branch already exists");try{store.fork(path,a.through);}catch(e){rmSync(path,{force:true});throw e;}}else if(!branchList().includes(name))throw new Error("Unknown branch");openBranch(name);return true;});
+ handler("novel:branch",a=>{const name=requireString(a.name,40);if(a.fork===true){const path=branchPath(name);if(existsSync(path)||branchList().some(b=>b.toLowerCase()===name.toLowerCase()))throw new Error("Branch already exists");try{store.fork(path,a.through);}catch(e){rmSync(path,{force:true});throw e;}}else if(!branchList().includes(name))throw new Error("Unknown branch");openBranch(name);return true;});
  handler("novel:importDocuments",async()=>{const r=await dialog.showOpenDialog(win,{properties:["openFile","multiSelections"],filters:[{name:"Text",extensions:["md","txt"]}]});if(r.canceled)return 0;let count=0;for(const path of r.filePaths){if(statSync(path).size>1000000)throw new Error("Document too large");const title=basename(path);store.putDocument("import-"+randomUUID(),title,readFileSync(path,"utf8"));count++;}return count;});
  ipcMain.handle("novel:cancel",e=>{if(e.sender!==win.webContents||e.senderFrame!==win.webContents.mainFrame)throw new Error("Unauthorized IPC");controller?.abort();return true;});
  handler("novel:document",a=>{store.putDocument(requireString(a.id,200),requireString(a.title,500),requireString(a.body),a.required===true,parseKnowledgeMeta(a.meta));return true;});
@@ -308,7 +310,7 @@ if(instance)app.whenReady().then(()=>{
  handler("novel:archive",async()=>{const r=await dialog.showSaveDialog(win,{defaultPath:"novel-archive.json",filters:[{name:"Novel Runtime archive",extensions:["json"]}]});if(r.canceled||!r.filePath)return false;const content=JSON.stringify(store.archiveRows());if(Buffer.byteLength(content)>100000000)throw Error("Archive exceeds 100 MB");const tmp=r.filePath+".tmp-"+randomUUID();try{writeFileSync(tmp,content,{encoding:"utf8",flag:"wx",mode:0o600});renameSync(tmp,r.filePath);}finally{rmSync(tmp,{force:true});}return true;});
  handler("novel:backup",async()=>{const r=await dialog.showSaveDialog(win,{defaultPath:"novel-project.json",filters:[{name:"Novel Runtime project",extensions:["json"]}]});if(r.canceled||!r.filePath)return false;writeFileSync(r.filePath,JSON.stringify(exportProject(store),null,2),"utf8");return true;});
  handler("novel:restore",async a=>{
-  const name=requireString(a.name,40),path=branchPath(name);if(existsSync(path))throw Error("Branch already exists");
+  const name=requireString(a.name,40),path=branchPath(name);if(existsSync(path)||branchList().some(b=>b.toLowerCase()===name.toLowerCase()))throw Error("Branch already exists");
   const r=await dialog.showOpenDialog(win,{properties:["openFile"],filters:[{name:"Novel Runtime project",extensions:["json"]}]});if(r.canceled||!r.filePaths[0])return false;
   const file=r.filePaths[0];if(statSync(file).size>100000000)throw Error("Backup exceeds 100 MB");
   let target:NovelStore|undefined;
@@ -318,4 +320,4 @@ if(instance)app.whenReady().then(()=>{
  handler("novel:export",async()=>{const r=await dialog.showSaveDialog(win,{defaultPath:"novel.md",filters:[{name:"Markdown",extensions:["md"]}]});if(r.canceled||!r.filePath)return false;writeFileSync(r.filePath,store.chapters().map(c=>"# "+c.title+"\n\n"+c.body).join("\n\n"),"utf8");return true;});
  win.loadFile(join(dir,"index.html"));
 }).catch(e=>{console.error("Application startup failed:",e instanceof Error?e.message:String(e));app.exit(1);});
-app.on("window-all-closed",()=>{store?.close();app.quit();});
+app.on("window-all-closed",()=>{controller?.abort();store?.close();app.quit();});

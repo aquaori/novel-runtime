@@ -25,8 +25,8 @@ export class ResponsesProvider implements ModelProvider {
       const data=frame.split(/\r?\n/).filter(line=>line.startsWith("data:")).map(line=>line.slice(5).trimStart()).join("\n");
       if (!data || data==="[DONE]") return;
       const event=JSON.parse(data);
-      if (event.type==="response.output_text.delta" && typeof event.delta==="string"){output+=event.delta;(request.onDelta??this.onDelta)?.(event.delta);}
-      if (event.type==="response.completed") {completed=true;const u=event.response?.usage;if(u&&[u.input_tokens,u.output_tokens,u.total_tokens].every(n=>Number.isSafeInteger(n)&&n>=0))this.onUsage?.({inputTokens:u.input_tokens,outputTokens:u.output_tokens,totalTokens:u.total_tokens},request.usageTag);}
+      if (event.type==="response.output_text.delta" && typeof event.delta==="string"){if(output.length+event.delta.length>2000000)throw Error("Inference output exceeds safety limit");output+=event.delta;(request.onDelta??this.onDelta)?.(event.delta);}
+      if (event.type==="response.completed"&&!completed) {completed=true;const u=event.response?.usage;if(u&&[u.input_tokens,u.output_tokens,u.total_tokens].every(n=>Number.isSafeInteger(n)&&n>=0))this.onUsage?.({inputTokens:u.input_tokens,outputTokens:u.output_tokens,totalTokens:u.total_tokens},request.usageTag);}
       if (["error","response.failed","response.incomplete"].includes(event.type)) {const code=event.response?.error?.code??event.code;throw new Error("Inference did not complete"+(typeof code==="string"&&/^[a-zA-Z0-9_]{1,100}$/.test(code)?": "+code:""));}
     };
     try {
@@ -34,7 +34,7 @@ export class ResponsesProvider implements ModelProvider {
         const {done,value}=await reader.read();
         pending+=decoder.decode(value,{stream:!done});
         const frames=pending.split(/\r?\n\r?\n/);
-        pending=frames.pop() ?? "";
+        pending=frames.pop() ?? "";if(pending.length>4000000)throw Error("Inference frame exceeds safety limit");
         for (const frame of frames) consume(frame);
         if (done) { if (pending.trim()) consume(pending); break; }
       }
