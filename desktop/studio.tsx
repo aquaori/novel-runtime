@@ -2,7 +2,7 @@ import React, {createContext, useContext, useLayoutEffect, useState, useEffect} 
 import type {PlanNode, PlanLevel} from "../src/planner.js";
 import {levels, planImpact, reorderScene, planDiagnostics} from "../src/planner.js";
 import type {StoryGraph, StoryPoint, GraphIssue} from "../src/story-graph.js";
-import type {Proposal} from "../src/proposals.js";
+import type {Proposal,SingleChange} from "../src/proposals.js";
 import type {CopilotResult} from "../src/copilot.js";
 import type {Candidate, Chapter} from "../src/store.js";
 import type {MemorySummary} from "../src/memory.js";
@@ -12,7 +12,7 @@ import type {Volume} from "../src/library.js";
 import {EventEditor} from "./event-editor.js";
 import {diffLines} from "../src/diff.js";
 import {ContextMenu,type MenuItem} from "./redesign.js";
-import {Icon, WorkspaceEmpty, type IconName, usePrompts} from "./ui.js";
+import {Dialog,DialogHeader,Icon, WorkspaceEmpty, type IconName, usePrompts} from "./ui.js";
 type StudioData = {
   revision: number;
   plan: PlanNode[];
@@ -57,6 +57,7 @@ export interface StudioApi {
   summarySave(a: unknown): Promise<MemorySummary>;
   summaryDelete(a: unknown): Promise<boolean>;
   readChapter(n: number): Promise<Chapter>;
+  readDocument(id:string):Promise<{id:string;title:string;body:string;status:string}>;
   canonVersions(n: number): Promise<{id: number; candidate: Candidate; created: number}[]>;
   revisionBatches(): Promise<{id: number; created: number; chapters: number[]; revision: number}[]>;
   rollbackBatch(a: unknown): Promise<unknown>;
@@ -444,6 +445,22 @@ function CopilotPanel({
 }) {
   const {confirmAction} = usePrompts();
   const [view, setView] = useState<"chat" | "proposals" | "trace">("chat");
+  const [reviewProposal,setReviewProposal]=useState<{id:string;payload:Proposal;before:string;after:string;revision:number}|null>(null);
+  async function previewProposal(id:string,payload:Proposal){
+    const snapshot=await api.studioStatus();
+    const changes=payload.change.kind==="batch"?payload.change.changes:[payload.change];
+    const before:unknown[]=[],after:unknown[]=[];
+    for(const c of changes as SingleChange[]){
+      if(c.kind==="knowledge"){
+        const docs=await Promise.all(c.documents.filter(d=>snapshot.documents.some(x=>x.id===d.id)).map(d=>api.readDocument(d.id)));
+        before.push({kind:c.kind,documents:docs});after.push(c);
+      }else{
+        const old=c.kind==="outline"?snapshot.plan:c.kind==="entities"?snapshot.entities:c.kind==="constraints"?snapshot.constraints:c.kind==="storyGraph"?snapshot.graph:snapshot.writingTask;
+        before.push({kind:c.kind,value:old});after.push({kind:c.kind,value:c.kind==="outline"?c.nodes:c.kind==="entities"?c.entities:c.kind==="constraints"?c.constraints:c.kind==="storyGraph"?c.graph:c});
+      }
+    }
+    setReviewProposal({id,payload,before:JSON.stringify(before,null,2),after:JSON.stringify(after,null,2),revision:snapshot.revision});
+  }
   const [trace, setTrace] = useState<Awaited<ReturnType<StudioApi["taskTrace"]>>>(null);
   const [ids, setIds] = useState<string[]>([]);
   const thread = React.useRef<HTMLDivElement>(null);
@@ -461,9 +478,10 @@ function CopilotPanel({
     });
   }
 
-  function proposalCards(){return data.proposals.map(({id,payload})=><section className="studioCard proposalCard" key={id}><header><span className="proposalIcon"><Icon name="spark" size={15}/></span><h4>{payload.description}</h4></header><small>{payload.change.kind} · revision {payload.revision}</small><span className={payload.revision===data.revision?"draftStamp":"reviewBadge"}>{payload.revision===data.revision?"待审批":"提案已过期"}</span>{payload.change.kind==="knowledge"?payload.change.documents.map(d=><details key={d.id}><summary>{d.title} · {d.status}</summary><pre>{d.body}</pre></details>):<details><summary>展开完整变更</summary><pre>{JSON.stringify(payload.change,null,2)}</pre></details>}<div className="toolbar proposalActions"><button className="primary" disabled={disabled||payload.revision!==data.revision} onClick={()=>run(async()=>{if(!(await confirmAction("确认将此完整提案应用到正式工程？")))return;await api.proposal({id,approved:true});await reload();})}><Icon name="check" size={14}/>批准</button><button disabled={disabled} onClick={()=>run(async()=>{await api.proposal({id,reject:true});await reload();})}>拒绝</button></div></section>);}
+  function proposalCards(){return data.proposals.map(({id,payload})=><section className="studioCard proposalCard" key={id}><header><span className="proposalIcon"><Icon name="spark" size={15}/></span><h4>{payload.description}</h4></header><small>{payload.change.kind} · revision {payload.revision}</small><span className={payload.revision===data.revision?"draftStamp":"reviewBadge"}>{payload.revision===data.revision?"待审批":"提案已过期"}</span>{payload.change.kind==="knowledge"?payload.change.documents.map(d=><details key={d.id}><summary>{d.title} · {d.status}</summary><pre>{d.body}</pre></details>):<details><summary>展开完整变更</summary><pre>{JSON.stringify(payload.change,null,2)}</pre></details>}<div className="toolbar proposalActions"><button disabled={disabled} onClick={()=>run(()=>previewProposal(id,payload))}>查看差异</button><button className="primary" disabled={disabled||payload.revision!==data.revision} onClick={()=>run(async()=>{if(!(await confirmAction("确认将此完整提案应用到正式工程？")))return;await api.proposal({id,approved:true});await reload();})}><Icon name="check" size={14}/>批准</button><button disabled={disabled} onClick={()=>run(async()=>{await api.proposal({id,reject:true});await reload();})}>拒绝</button></div></section>);}
   return (
     <section className="assistantPanel" aria-label="AI 助手">
+      {reviewProposal&&<Dialog label="提案差异审批" className="proposalReviewDialog" onClose={()=>{if(!disabled)setReviewProposal(null);}}><DialogHeader title="提案差异审批" detail={reviewProposal.payload.description} onClose={()=>setReviewProposal(null)} closeDisabled={disabled}/><div className="proposalReviewMeta"><span className="draftStamp">待作者审批</span><span>Revision {reviewProposal.payload.revision} · 当前 {reviewProposal.revision}</span></div><div className="proposalReviewScroll"><div className="proposalDiffGrid"><section><h3>现有工程内容</h3><pre>{reviewProposal.before}</pre></section><section><h3>拟议变更</h3><pre>{reviewProposal.after}</pre></section></div><h3>变更明细</h3><div className="diff proposalDiff">{diffLines(reviewProposal.before,reviewProposal.after).map((line,i)=><div key={i} className={line.kind}>{line.kind==="add"?"+ ":line.kind==="remove"?"− ":"  "}{line.text||" "}</div>)}</div></div><div className="dialogActions"><small className="muted">作者批准后才写入工程；旧提案不可覆盖新修订。</small><button disabled={disabled} onClick={()=>run(async()=>{await api.proposal({id:reviewProposal.id,reject:true});setReviewProposal(null);await reload();})}>拒绝提案</button><button className="primary" disabled={disabled||reviewProposal.revision!==reviewProposal.payload.revision||data.revision!==reviewProposal.payload.revision} onClick={()=>run(async()=>{if(!await confirmAction("确认将此完整提案应用到正式工程？"))return;await api.proposal({id:reviewProposal.id,approved:true});setReviewProposal(null);await reload();})}>批准提案</button></div></Dialog>}
       <nav className="assistantTabs" aria-label="AI 助手页面">
         <button aria-pressed={view === "chat"} onClick={() => setView("chat")}>
           对话

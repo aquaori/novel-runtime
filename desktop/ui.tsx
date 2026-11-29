@@ -67,6 +67,7 @@ const paths = {
   focus: "M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5",
   panel: "M3 5h18v14H3zm12 0v14",
   check: "m5 12 4 4L19 6",
+  alert: "M12 3 2 20h20L12 3zm0 6v5m0 3h.01",
   chevron: "m9 6 6 6-6 6",
   down: "m6 9 6 6 6-6",
   branch:

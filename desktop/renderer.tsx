@@ -526,7 +526,7 @@ function App() {
     setSelected(null);
     setSelection("");
     setHistoryEvidence(null);
-    if (selected) setDeskTab(result ? "review" : "assistant");
+    if (selected) setDeskTab("assistant");
     return true;
   }
   async function openAssistant() {
@@ -569,7 +569,7 @@ function App() {
   function beginMark(text:string,kind:NarrativeEvent["kind"]="state"){
     if(busy||!status||!text.trim()||!activeChapter.body.includes(text))return;
     setSelection(text);showDesk("review");
-    if(selected){setToast("正式史实请先修改正文，再通过重新核对状态提交新版本。");return;}
+    if(selected){if(!chapterChanged){setToast("请先修改正式章节，再提交带有新证据的版本。");return;}void run(async()=>{const checked=await api.historyRevision({...activeChapter,revision:status.revision,extract:false,model});setHistoryEvidence(checked.candidate);setEventSeed({quote:text,kind});setEditingEvents(true);});return;}
     void run(async()=>{if(!result||result.candidate.chapter.body!==body||result.candidate.chapter.title!==title){apply(await api.manual({title,body}));setStatus(await api.status());}
       setEventSeed({quote:text,kind});setEditingEvents(true);});
   }
@@ -641,6 +641,7 @@ function App() {
   }
   async function newChapter() {
     if (!(await openDraft())) return;
+    showDesk("compose");
     requestAnimationFrame(() => {
       chapterTitleRef.current?.focus();
       chapterTitleRef.current?.select();
@@ -729,7 +730,7 @@ function App() {
       className={
         "appShell" +
         (focusMode ? " isFocused" : "") +
-        (panelOpen ? " hasDesk" : "") +
+        (panelOpen ? " hasDesk" : "")+(inspectorActive?" inspectorMode":"") +
         (shelfOpen ? " hasShelf" : "") +
         (shelfCollapsed ? " shelfCollapsed" : "") +
         (manuscriptActive&&!settingsActive ? "" : " isWorkspace")
@@ -1441,6 +1442,7 @@ function App() {
                   编辑状态变更
                 </button>
               )}
+              {editingEvents&&selected&&historyEvidence&&<EventEditor key={"canon-"+selected.number} events={historyEvidence.events} initial={eventSeed} chapter={selected.number} body={activeChapter.body} busy={busy} onClose={()=>{setEditingEvents(false);setEventSeed(null);}} onSave={events=>{setHistoryEvidence({...historyEvidence,events});setEditingEvents(false);setEventSeed(null);}}/>}
               {editingEvents && activeDraft && (
                 <EventEditor
                   events={activeDraft.candidate.events}
@@ -1501,7 +1503,7 @@ function App() {
                       </b>
                       <p>{x.explanation}</p>
                       <small>{x.quote}</small>
-                      <p>{x.instruction}</p>
+                      <p>{x.instruction}</p><div className="toolbar"><button disabled={!x.quote||!activeChapter.body.includes(x.quote)} onClick={()=>setLocate({text:x.quote,nonce:Date.now()})}>定位原文</button><button disabled={busy||!x.quote} onClick={()=>{beginRewrite(x.quote);setRewrite(old=>old?{...old,instruction:x.instruction}:old);}}>AI 改写</button></div>
                     </div>
                   ))
                 ) : (
@@ -1536,7 +1538,7 @@ function App() {
                         <div className="event" key={i}>
                           <b>{x.category}</b>
                           <p>{x.explanation}</p>
-                          <small>正文：{x.quote}</small>
+                          <small>正文：{x.quote}</small><div className="toolbar"><button disabled={!x.quote||!activeChapter.body.includes(x.quote)} onClick={()=>setLocate({text:x.quote,nonce:Date.now()})}>定位原文</button><button disabled={busy||!x.quote} onClick={()=>{beginRewrite(x.quote);setRewrite(old=>old?{...old,instruction:x.explanation}:old);}}>AI 改写</button></div>
                           <p>
                             {x.referenceId}：{x.referenceQuote}
                           </p>
@@ -1602,7 +1604,7 @@ function App() {
                     {x.included ? "✓" : "–"} {x.source}
                   </summary>
                   <small>
-                    {x.layer} · {x.chars} 字符 · {x.reason.join(" / ")}
+                    {x.layer} · {x.estimatedTokens.toLocaleString()} tokens · {x.reason.join(" / ")}
                   </small>
                 </details>
               ))}
