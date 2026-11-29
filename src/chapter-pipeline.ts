@@ -49,8 +49,9 @@ export function unpackEvents(text:string,chapter:Chapter,history:readonly Narrat
  const durable=new Set(parsed.filter(x=>!x.transient||state.get(x.event.entityId)?.has(x.key)||protectedKeys.has(group(x.event,x.key))).map(x=>group(x.event,x.key)));
  return parsed.filter(x=>durable.has(group(x.event,x.key))).map(({event,key})=>{
   const entity=state.get(event.entityId)??new Map<string,string>(),prior=entity.get(key);
-  // For a known key, keep contradictory observations as guards so the audit rejects them.
-  const result={...event,previousValue:prior===undefined?undefined:event.observedPreviousValue??prior};
+  // The guard comes only from the projected database state. The independent observation
+  // remains intact so a contradiction is rejected, rather than silently normalized away.
+  const result={...event,previousValue:prior};
   entity.set(key,event.value);state.set(event.entityId,entity);return result;
  });
 }

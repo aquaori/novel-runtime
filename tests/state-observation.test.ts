@@ -22,7 +22,7 @@ test("real Lab regression: first observations establish state; same chapter guar
 test("known-state conflicts stay blocking; transient events cannot suppress protected state",async()=>{
  const prior:NarrativeEvent={id:"p",chapter:1,entityId:"阿澄",field:"所在位置",value:"码头",source:{chapterId:"1",quote:"码头"},status:"canonical"};
  const second={...chapter,number:2};const input=rows.map((r,i)=>({...r,persistence:i===0?"durable":"transient"}));
- const events=unpackEvents(JSON.stringify(input),second,[prior]);assert.equal(events.length,1);assert.equal(events[0].previousValue,"自家门外");assert.throws(()=>projectNarrative([prior,...events.map(e=>({...e,status:"canonical" as const}))]),/precondition/);
+ const events=unpackEvents(JSON.stringify(input),second,[prior]);assert.equal(events.length,1);assert.equal(events[0].previousValue,"码头");assert.equal(events[0].observedPreviousValue,"自家门外");assert.throws(()=>projectNarrative([prior,...events.map(e=>({...e,status:"canonical" as const}))]),/Observed state conflict/);
  const rules=[{id:"door",type:"enum" as const,entity:"阿澄家的门",field:"开合状态",values:["关闭","打开至可通行"]}];
  assert.equal(unpackEvents(JSON.stringify(input),second,[prior],rules).length,3);
  const c=await prepareCandidate({async generate(req){assert.ok(req.context.includes("confirmedState")&&req.context.includes("码头"));return "[]";}},second,0,"",[prior],rules);assert.deepEqual(c.events,[]);

@@ -24,7 +24,7 @@ export function projectNarrative(events: readonly NarrativeEvent[], throughChapt
     const entity = state.get(e.entityId) ?? new Map<string,string>();
     const key=eventKey(e);
     if(e.previousValue!==undefined&&entity.get(key)!==e.previousValue)throw new Error("State precondition failed: "+e.id);
-    if(e.observedPreviousValue!==undefined&&entity.has(key)&&entity.get(key)!==e.observedPreviousValue)throw new Error("Observed state conflict: "+e.id);
+    if(e.observedPreviousValue!==undefined&&entity.has(key)&&entity.get(key)!==e.observedPreviousValue)throw new Error("Observed state conflict: "+e.id+" ("+e.entityId+"."+key+": confirmed="+JSON.stringify(entity.get(key)?.slice(0,150))+", observed="+JSON.stringify(e.observedPreviousValue.slice(0,150))+")");
     entity.set(key,e.value); state.set(e.entityId,entity);
   }
   return state;
