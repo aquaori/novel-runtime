@@ -185,15 +185,19 @@ function App() {
   const {confirmAction} = usePrompts();
   const {theme, toggleTheme} = useTheme();
   const [deskTab, setDeskTab] = useState<DeskTab>("assistant");
+  const inspectorActive=deskTab==="review"||deskTab==="reference";
+  const [inspectorWidth,setInspectorWidth]=useState(()=>layoutWidth("inspector",608,340,760));
+  const [eventSeed,setEventSeed]=useState<{quote:string;kind:NarrativeEvent["kind"]}|null>(null);
+  const [locate,setLocate]=useState<{text:string;nonce:number}|null>(null);
   const [assistantMessage, setAssistantMessage] = useState("");
   const [paletteOpen,setPaletteOpen]=useState(false);
-  const [menu,setMenu]=useState<{x:number;y:number;items:MenuItem[]}|null>(null);
+  const [menu,setMenu]=useState<{x:number;y:number;items:MenuItem[];heading?:string;width?:number}|null>(null);
   const [tabs,setTabs]=useState<number[]>([]);
   const [referenceView,setReferenceView]=useState<ReferenceView|null>(null);
   const [closedVolumes,setClosedVolumes]=useState<number[]>([]);
   const [settingsSection,setSettingsSection]=useState<"account"|"skill"|"parameters"|"library"|"lab"|"appearance">("account");
   const [settingsConfig,setSettingsConfig]=useState<ProjectConfig|null>(null);
-  const [appearance,setAppearance]=useState(()=>{try{const a=JSON.parse(localStorage.getItem("novel-runtime.appearance")||"null");return {font:a?.font==="sans"?"sans":"serif",size:[15,16,17,18,20,22].includes(a?.size)?Number(a.size):17,width:[620,720,780,860,960].includes(a?.width)?Number(a.width):720}}catch{return {font:"serif",size:17,width:720}}});
+  const [appearance,setAppearance]=useState(()=>{try{const a=JSON.parse(localStorage.getItem("novel-runtime.appearance")||"null");return {font:a?.font==="sans"?"sans":"serif",size:[15,16,17,18,20,22].includes(a?.size)?Number(a.size):17,width:[620,720,780,860,960].includes(a?.width)?Number(a.width):780}}catch{return {font:"serif",size:17,width:780}}});
   useEffect(()=>{try{localStorage.setItem("novel-runtime.appearance",JSON.stringify(appearance))}catch{}},[appearance]);
   const [toast,setToast]=useState("");
   const [volumeEdit,setVolumeEdit]=useState<{original:number|null;title:string;start:number}|null>(null);
@@ -212,8 +216,9 @@ function App() {
     try {
       localStorage.setItem("novel-runtime.shelf", String(shelfWidth));
       localStorage.setItem("novel-runtime.desk", String(deskWidth));
+      localStorage.setItem("novel-runtime.inspector",String(inspectorWidth));
     } catch {}
-  }, [shelfWidth, deskWidth]);
+  }, [shelfWidth, deskWidth,inspectorWidth]);
   const [utility, setUtility] = useState<"project" | "settings" | null>(null);
   const [restoreName, setRestoreName] = useState("");
   const skipTarget = useRef<HTMLElement>(null);
@@ -404,6 +409,7 @@ function App() {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (document.querySelector("dialog[open]")) return;
+      if(e.key==="Escape"&&focusMode){e.preventDefault();setFocusMode(false);return;}
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const k = e.key.toLowerCase();
       if (k === "k" && utility!=="project" && !guide && !configEdit && !volumeEdit && !rewrite) { e.preventDefault();setPaletteOpen(true); } else if(k==="f" && e.shiftKey && manuscriptActive){e.preventDefault();setFocusMode(v=>!v);} else if (k === "s") {
@@ -435,6 +441,7 @@ function App() {
     utility,
     guide,
     configEdit,
+    focusMode, volumeEdit, rewrite,
     scope,
     title,
     body,
@@ -558,6 +565,13 @@ function App() {
       if (change.body !== undefined) setBody(change.body);
       setSaved("待保存");
     }
+  }
+  function beginMark(text:string,kind:NarrativeEvent["kind"]="state"){
+    if(busy||!status||!text.trim()||!activeChapter.body.includes(text))return;
+    setSelection(text);showDesk("review");
+    if(selected){setToast("正式史实请先修改正文，再通过重新核对状态提交新版本。");return;}
+    void run(async()=>{if(!result||result.candidate.chapter.body!==body||result.candidate.chapter.title!==title){apply(await api.manual({title,body}));setStatus(await api.status());}
+      setEventSeed({quote:text,kind});setEditingEvents(true);});
   }
   function beginRewrite(text=selection) {
     if(busy||!activeChapter.body.trim())return;
@@ -684,10 +698,10 @@ function App() {
   async function removeChapter(number:number){if(!status||busy)return;if(Object.keys(chapterEdits).length||docDirty||workspaceDirty){setError("请先处理未保存修改");return;}await run(async()=>{await saveWorking();const result=await api.deleteChapter({number,project:status.project,branch:status.branch,revision:status.revision,approved:true});if(result){setSelected(null);setTabs(old=>old.filter(n=>n!==number));setReferenceView(null);await load();setToast("末章已归档并安全回退");}});}
   function closeTab(number:number){if(chapterEdits[number]){setToast("请先处理本章未提交的修改");return;}setTabs(old=>old.filter(n=>n!==number));if(selected?.number===number)void openDraft();}
   function tabMenu(ev:React.MouseEvent,number:number){ev.preventDefault();if(busy)return;const closeMany=(numbers:number[])=>{if(numbers.some(n=>chapterEdits[n])){setToast("请先处理未提交的章节修改");return;}setTabs(old=>old.filter(n=>!numbers.includes(n)));if(selected&&numbers.includes(selected.number))void openDraft();};setMenu({x:ev.clientX,y:ev.clientY,items:[{label:"向右分屏对照",icon:"panel",run:()=>void pinChapter(number)},{label:"关闭当前",icon:"close",separator:true,run:()=>closeTab(number)},{label:"关闭其他",icon:"close",run:()=>closeMany(tabs.filter(n=>n!==number))},{label:"关闭右侧",icon:"close",run:()=>closeMany(tabs.slice(tabs.indexOf(number)+1))}]});}
-  function newMenu(ev:React.MouseEvent){ev.preventDefault();if(busy||!status)return;setMenu({x:ev.clientX,y:ev.clientY,items:[{label:"新建章节",icon:"page",shortcut:"Ctrl + N",run:()=>void newChapter()},{label:"新建分卷",icon:"archive",run:()=>setVolumeEdit({original:null,title:"",start:status.volumes.length?status.chapters.length+1:1})}]});}
+  function newMenu(ev:React.MouseEvent){ev.preventDefault();if(busy||!status)return;const rect=ev.currentTarget.getBoundingClientRect();setMenu({x:rect.left,y:rect.bottom+5,heading:"新建",width:232,items:[{label:"新建章节",icon:"page",shortcut:"Ctrl + N",run:()=>void newChapter()},{label:"新建分卷",icon:"archive",run:()=>setVolumeEdit({original:null,title:"",start:status.volumes.length?status.chapters.length+1:1})}]});}
   function volumeMenu(ev:React.MouseEvent,v:Volume){ev.preventDefault();if(busy||!status)return;setMenu({x:ev.clientX,y:ev.clientY,items:[{label:"在此卷新建章节",icon:"plus",disabled:volumeFor(status.chapters.length+1)?.startChapter!==v.startChapter,detail:"只允许在末尾卷追加新章",run:()=>void newChapter()},{label:"重命名分卷",icon:"pen",run:()=>setVolumeEdit({original:v.startChapter,title:v.title,start:v.startChapter})},{label:"修改起始章",icon:"outline",run:()=>setVolumeEdit({original:v.startChapter,title:v.title,start:v.startChapter})},{label:"删除分卷（保留章节）",icon:"trash",danger:true,separator:true,run:()=>void run(async()=>{if(!await confirmAction("只移除分卷边界，所有正式章节与正文均保留。",{title:"删除分卷",action:"删除分卷",destructive:true}))return;const next=status.volumes.filter(x=>x.startChapter!==v.startChapter);if(next.length&&next[0].startChapter!==1)next[0]={...next[0],startChapter:1};await api.volumes(next);setStatus(await api.status());setToast("分卷边界已更新");})}]});}
   async function saveVolume(){if(!volumeEdit||!status||busy)return;const edit=volumeEdit;await run(async()=>{const next=[...status.volumes.filter(v=>v.startChapter!==edit.original),{title:edit.title.trim(),startChapter:edit.start}].sort((a,b)=>a.startChapter-b.startChapter);if(!edit.title.trim()||edit.start<1||edit.start>status.chapters.length+1||!Number.isSafeInteger(edit.start)||next[0].startChapter!==1||new Set(next.map(v=>v.startChapter)).size!==next.length)throw Error("分卷标题不可为空，首卷必须从第 1 章开始，起始章不可重复");if(!await confirmAction("更新分卷边界？章节正文不会改变。"))return;await api.volumes(next);setStatus(await api.status());setVolumeEdit(null);setToast("分卷已保存");});}
-  function documentMenu(ev:React.MouseEvent,id:string){ev.preventDefault();if(busy||!status)return;const doc=status.documents.find(d=>d.id===id);if(!doc)return;setMenu({x:ev.clientX,y:ev.clientY,items:[{label:"在写作台分屏钉选",icon:"panel",run:()=>void pinDocument(id)},{label:"切换生效状态",icon:"check",run:()=>void run(async()=>{if(docDirty&&!await confirmAction("放弃未保存的文档修改？"))return;await readKnowledge(id);requestAnimationFrame(()=>document.querySelector<HTMLSelectElement>('.knowledgeEditor select[aria-label="文档状态"]')?.focus());})},{label:"复制引用 @"+doc.title,icon:"quote",run:()=>void navigator.clipboard.writeText("@"+doc.title).then(()=>setToast("引用已复制")).catch(()=>setError("无法访问剪贴板"))},{label:"删除条目…",icon:"trash",danger:true,separator:true,run:()=>void run(async()=>{if(!await confirmAction("删除「"+doc.title+"」？",{title:"删除知识文档",action:"删除文档",destructive:true}))return;await api.deleteDocument(id);if(docId===id)resetKnowledge();setStatus(await api.status());})}]});}
+  function documentMenu(ev:React.MouseEvent,id:string){ev.preventDefault();if(busy||!status)return;const doc=status.documents.find(d=>d.id===id);if(!doc)return;setMenu({x:ev.clientX,y:ev.clientY,items:[{label:"在写作台分屏钉选",icon:"panel",run:()=>void pinDocument(id)},{label:"切换生效状态",icon:"check",run:()=>void run(async()=>{if(docDirty&&!await confirmAction("放弃未保存的文档修改？"))return;await readKnowledge(id);requestAnimationFrame(()=>document.querySelector<HTMLSelectElement>('.knowledgeEditor select[aria-label="知识状态"]')?.focus());})},{label:"复制引用 @"+doc.title,icon:"quote",run:()=>void navigator.clipboard.writeText("@"+doc.title).then(()=>setToast("引用已复制")).catch(()=>setError("无法访问剪贴板"))},{label:"删除条目…",icon:"trash",danger:true,separator:true,run:()=>void run(async()=>{if(!await confirmAction("删除「"+doc.title+"」？",{title:"删除知识文档",action:"删除文档",destructive:true}))return;await api.deleteDocument(id);if(docId===id)resetKnowledge();setStatus(await api.status());})}]});}
   useEffect(()=>{if(!toast)return;const t=setTimeout(()=>setToast(""),3000);return()=>clearTimeout(t)},[toast]);
   const workspaceTitle = studioView?.label ?? (route.page === "knowledge" ? "知识库" : route.page==="branches"?"剧情分支管理":"Lab Runner");
   const workspaceIcon: IconName = studioView?.icon ?? (route.page === "knowledge" ? "archive" : route.page==="branches"?"branch":"flask");
@@ -711,7 +725,7 @@ function App() {
 
   return (
     <div
-      style={{"--shelf-user": shelfWidth + "px", "--desk-user": deskWidth + "px","--nr-paper-width":appearance.width+"px","--nr-prose-size":appearance.size+"px","--nr-prose-font":appearance.font==="sans"?"var(--font-ui)":"var(--font-serif)"} as React.CSSProperties}
+      style={{"--shelf-user": shelfWidth + "px", "--desk-user": (inspectorActive?inspectorWidth:deskWidth) + "px","--nr-paper-width":appearance.width+"px","--nr-prose-size":appearance.size+"px","--nr-prose-font":appearance.font==="sans"?"var(--font-ui)":"var(--font-serif)"} as React.CSSProperties}
       className={
         "appShell" +
         (focusMode ? " isFocused" : "") +
@@ -1047,8 +1061,9 @@ function App() {
               onChange={(text) => updateChapter({body: text})}
               onSelection={setSelection}
               onRewrite={beginRewrite}
-              onMark={(text)=>{setSelection(text);showDesk("review");}}
-              onLookup={(text)=>{setQuery(text);showDesk("reference");}}
+              locate={locate}
+              onMark={beginMark}
+              onLookup={(text)=>{setQuery(text);showDesk("reference");void run(async()=>{setContextPreview(await api.inspect({query:text,goal,profile,length:taskLength,scenes:[scene,...extraScenes]}));requestAnimationFrame(()=>document.getElementById("inspector-context")?.scrollIntoView({block:"start"}));});}}
               stream={!selected && busy ? stream : ""}
             />
           </article>
@@ -1101,8 +1116,8 @@ function App() {
         </footer>
       </main>
 
-      <aside hidden={!manuscriptActive} className="desk" id="writing-desk" aria-label="写作侧栏">
-        <PanelResize side="right" width={deskWidth} min={285} max={570} onResize={setDeskWidth} />
+      <aside hidden={!manuscriptActive} className={"desk"+(inspectorActive?" inspectorDesk":"")} id="writing-desk" aria-label="写作侧栏">
+        <PanelResize side="right" width={inspectorActive?inspectorWidth:deskWidth} min={inspectorActive?340:285} max={inspectorActive?760:570} onResize={inspectorActive?setInspectorWidth:setDeskWidth} />
         <div className="deskHeading">
           <span className="deskMark">
             <Icon
@@ -1120,21 +1135,8 @@ function App() {
             <Icon name="close" size={15} />
           </button>
         </div>
-        <nav className="deskPrimaryTabs" aria-label="创作与校验"><button aria-pressed={deskTab==="assistant"||deskTab==="compose"} onClick={()=>showDesk("assistant")}><Icon name="spark" size={17}/>Copilot 助手</button><button aria-pressed={deskTab==="review"||deskTab==="reference"} onClick={()=>showDesk("review")}><Icon name="check" size={17}/>Inspector 检查器</button></nav>
-        <nav className="deskTabs" aria-label="写作侧栏页面">
-          <button aria-pressed={deskTab === "assistant"} onClick={() => showDesk("assistant")}>
-            AI 助手
-          </button>
-          <button aria-pressed={deskTab === "compose"} disabled={!!selected} onClick={() => showDesk("compose")}>
-            生成
-          </button>
-          <button aria-pressed={deskTab === "review"} onClick={() => showDesk("review")}>
-            审阅{findingsCount + eventCount > 0 && <span>{findingsCount + eventCount}</span>}
-          </button>
-          <button aria-pressed={deskTab === "reference"} onClick={() => showDesk("reference")}>
-            资料
-          </button>
-        </nav>
+        <nav className="deskPrimaryTabs" aria-label="创作与校验"><button aria-label="AI 助手" aria-pressed={!inspectorActive} onClick={()=>showDesk("assistant")}><Icon name="spark" size={17}/>Copilot 助手</button><button aria-label="审阅" aria-pressed={inspectorActive} onClick={()=>showDesk("review")}><Icon name="check" size={17}/>Inspector 检查器{findingsCount+eventCount>0&&<span className="inlineCount">{findingsCount+eventCount}</span>}</button></nav>
+        {!inspectorActive&&<nav className="deskModes" aria-label="创作模式"><button aria-pressed={deskTab==="assistant"} onClick={()=>showDesk("assistant")}>自由讨论</button><button aria-label="生成" aria-pressed={deskTab==="compose"} disabled={!!selected} onClick={()=>showDesk("compose")}>规划并生成本章</button></nav>}
         <div className="deskScroll" data-mode={deskTab}>
           {manuscriptActive && deskTab === "assistant" && status && (
             <AuthorStudio
@@ -1330,46 +1332,8 @@ function App() {
               </div>
             </details>
           </div>
-          <div hidden={deskTab !== "review"} className="deskPage">
-            <section className="deskSection">
-              <h3>AI 改写</h3>
-              <small>{selection ? "改写当前选中文字。" : "改写整章，或先在正文中选择片段。"}</small>
-              <label>
-                修改要求
-                <textarea
-                  placeholder="例如：压短对白，保留人物语气"
-                  value={feedback}
-                  disabled={busy}
-                  onChange={(event) => setFeedback(event.target.value)}
-                />
-              </label>
-              <button
-                className="primary"
-                disabled={
-                  busy ||
-                  !model ||
-                  !feedback.trim() ||
-                  !activeChapter.body.trim() ||
-                  (selection || activeChapter.body).length > 10000
-                }
-                onClick={() =>
-                  run(async () => {
-                    const next = await api.quickEdit({
-                      model,
-                      title: activeChapter.title,
-                      body: activeChapter.body,
-                      query,
-                      feedback,
-                      selection: selection || activeChapter.body,
-                    });
-                    setRewrite({scope,chapter:{...activeChapter},selection:selection||activeChapter.body,instruction:feedback,next});
-                  })
-                }
-              >
-                改写{selection ? "选中文字" : "本章"}
-              </button>
-              {(selection || activeChapter.body).length > 10000 && <small>请选择不超过 10000 字符的片段。</small>}
-            </section>
+          <div hidden={!inspectorActive} className="deskPage inspectorSections">
+            <div className={"inspectorSummary "+(blockingFindings?"blocked":"")}><Icon name={blockingFindings?"alert":"check"} size={20}/><div><b>{blockingFindings?"存在阻断项":activeDraft&&!dirty&&!stale?"当前候选稿已完成检查":"等待核验"}</b><small>{blockingFindings?"处理问题后才能入库":activeDraft&&!dirty&&!stale?"请审核状态变更与引用证据":"检查结果以实际验收记录为准"}</small></div><span>{findingsCount} 项检查</span></div>
             <section className="deskSection">
               <h3>待确认状态变更</h3>
               {!activeDraft && !backfill && !historyEvidence && <p className="muted">暂无状态提议。</p>}
@@ -1480,15 +1444,16 @@ function App() {
               {editingEvents && activeDraft && (
                 <EventEditor
                   events={activeDraft.candidate.events}
+                  initial={eventSeed}
                   chapter={activeDraft.candidate.chapter.number}
                   body={body}
                   busy={busy}
-                  onClose={() => setEditingEvents(false)}
+                  onClose={() => {setEditingEvents(false);setEventSeed(null);}}
                   onSave={(events) =>
                     run(async () => {
                       const updated = await api.events({events, title, body});
                       setResult((old) => ({...updated, review: old?.review, included: old?.included}));
-                      setEditingEvents(false);
+                      setEditingEvents(false);setEventSeed(null);
                     })
                   }
                 />
@@ -1523,7 +1488,7 @@ function App() {
                 </details>
               )}
               {!!(activeDraft?.candidate.events.length||historyEvidence?.events.length)&&<div className="inspectorTableScroll"><table className="inspectorEvents"><thead><tr><th>实体 / 字段</th><th>旧状态</th><th>新状态</th><th>证据</th></tr></thead><tbody>{(activeDraft?.candidate.events??historyEvidence?.events??[]).map(e=><tr key={e.id}><td><b>{e.entityId}</b><small>{e.field}</small></td><td>{e.previousValue??e.observedPreviousValue??"—"}</td><td>{e.value}</td><td><span className={activeChapter.body.includes(e.source.quote)?"draftStamp":"reviewBadge"}>{activeChapter.body.includes(e.source.quote)?"已定位":"待核对"}</span></td></tr>)}</tbody></table></div>}
-              {(activeDraft?.candidate.events??historyEvidence?.events??[]).map(e=><details key={e.id} className="inspectorEvidence"><summary>{e.entityId} · {e.field} · 原文证据</summary><p>“{e.source.quote}”</p><button onClick={()=>{setSelection(e.source.quote);beginRewrite(e.source.quote);}}>按证据改写</button></details>)}
+              {(activeDraft?.candidate.events??historyEvidence?.events??[]).map(e=><details key={e.id} className="inspectorEvidence"><summary>{e.entityId} · {e.field} · 原文证据</summary><p>“{e.source.quote}”</p><div className="toolbar"><button disabled={!activeChapter.body.includes(e.source.quote)} onClick={()=>setLocate({text:e.source.quote,nonce:Date.now()})}>定位原文</button><button onClick={()=>{setSelection(e.source.quote);beginRewrite(e.source.quote);}}>按证据改写</button></div></details>)}
             </section>
             <section className="deskSection">
               <h3>文学审稿</h3>
@@ -1588,9 +1553,10 @@ function App() {
               ))}
             </section>
           </div>
-          <div hidden={deskTab !== "reference"} className="deskPage">
-            <section className="deskSection">
+          <div hidden={!inspectorActive} className="deskPage inspectorSections">
+            <section className="deskSection" id="inspector-context">
               <h3>检索上下文与引用证据</h3>
+              <label className="field"><span>检索关键词</span><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="人物、地点或事件"/></label>
               {status?.embedding && (
                 <>
                   <small>
@@ -1648,6 +1614,44 @@ function App() {
               )}
               {!result?.candidate.trace && !contextPreview && result?.included?.map((x) => <p key={x}>{x}</p>)}
             </section>
+<details className="deskSection inspectorRewrite"><summary>AI 改写</summary>
+              <small>{selection ? "改写当前选中文字。" : "改写整章，或先在正文中选择片段。"}</small>
+              <label>
+                修改要求
+                <textarea
+                  placeholder="例如：压短对白，保留人物语气"
+                  value={feedback}
+                  disabled={busy}
+                  onChange={(event) => setFeedback(event.target.value)}
+                />
+              </label>
+              <button
+                className="primary"
+                disabled={
+                  busy ||
+                  !model ||
+                  !feedback.trim() ||
+                  !activeChapter.body.trim() ||
+                  (selection || activeChapter.body).length > 10000
+                }
+                onClick={() =>
+                  run(async () => {
+                    const next = await api.quickEdit({
+                      model,
+                      title: activeChapter.title,
+                      body: activeChapter.body,
+                      query,
+                      feedback,
+                      selection: selection || activeChapter.body,
+                    });
+                    setRewrite({scope,chapter:{...activeChapter},selection:selection||activeChapter.body,instruction:feedback,next});
+                  })
+                }
+              >
+                改写{selection ? "选中文字" : "本章"}
+              </button>
+              {(selection || activeChapter.body).length > 10000 && <small>请选择不超过 10000 字符的片段。</small>}
+            </details>
             <section className="deskSection">
               <h3>叙事状态</h3>
               <label>
@@ -1728,7 +1732,7 @@ function App() {
             </section>
           </div>
         </div>
-        {deskTab==="review"&&<div className="inspectorFooter"><small className={blockingFindings?"error":"muted"}>{blockingFindings?"存在阻断项，请处理后重新核验。":allowSave?"等待作者确认正式入库":"暂无可提交修改"}</small><button className="primary" disabled={!allowSave||blockingFindings} onClick={saveActiveChapter}><Icon name="check" size={16}/>{selected?"审核并保存新版本":"审核并保存为正式章节（Canon）"}</button></div>}
+        {inspectorActive&&<div className="inspectorFooter"><small className={blockingFindings?"error":"muted"}>{blockingFindings?"存在阻断项，请处理后重新核验。":allowSave?"等待作者确认正式入库":"暂无可提交修改"}</small><button className="primary" disabled={!allowSave||blockingFindings} onClick={saveActiveChapter}><Icon name="check" size={16}/>{selected?"审核并保存新版本":"审核并保存为正式章节（Canon）"}</button></div>}
         {deskTab === "compose" && !selected && (
           <div className="deskRun">
             <small>
@@ -1815,6 +1819,26 @@ function App() {
           tabIndex={-1}
           ref={workspaceTarget}
         >
+          
+          <div className={workspaceGroup?"workspaceBody grouped":"workspaceBody"}>
+          {workspaceGroup && (
+            <nav className="workspaceTabs" aria-label={workspaceGroup[0]?.label}>
+              <h3>{activeNav==="knowledge"?"故事圣经":"历史与版本"}</h3>
+              <button className="workspaceSearch" onClick={()=>setPaletteOpen(true)}><Icon name="search" size={15}/>搜索条目… <kbd>Ctrl + K</kbd></button>
+              {workspaceGroup.map((view) => (
+                <button
+                  key={view.page}
+                  aria-current={route.page === view.page ? "page" : undefined}
+                  disabled={busy}
+                  onClick={() => openWorkspace(view.page)}
+                >
+                  <Icon name={studioViews.find(v=>v.id===view.page)?.icon??"book"} size={16}/>{view.label}
+                </button>
+              ))}
+
+            </nav>
+          )}
+          <div className="workspaceContent">
           <header className="workspaceHeader">
             <div className="workspaceTitle">
               <span className="workspaceIcon">
@@ -1837,25 +1861,6 @@ function App() {
               </button>
             </div>
           </header>
-          <div className={workspaceGroup?"workspaceBody grouped":"workspaceBody"}>
-          {workspaceGroup && (
-            <nav className="workspaceTabs" aria-label={workspaceGroup[0]?.label}>
-              <h3>{activeNav==="knowledge"?"故事圣经":"历史与版本"}</h3>
-              <button className="workspaceSearch" onClick={()=>setPaletteOpen(true)}><Icon name="search" size={15}/>搜索条目… <kbd>Ctrl + K</kbd></button>
-              {workspaceGroup.map((view) => (
-                <button
-                  key={view.page}
-                  aria-current={route.page === view.page ? "page" : undefined}
-                  disabled={busy}
-                  onClick={() => openWorkspace(view.page)}
-                >
-                  <Icon name={studioViews.find(v=>v.id===view.page)?.icon??"book"} size={16}/>{view.label}
-                </button>
-              ))}
-
-            </nav>
-          )}
-          <div className="workspaceContent">
           {error && !utility && !configEdit && (
             <p className="error workspaceError" role="alert">
               {error}
