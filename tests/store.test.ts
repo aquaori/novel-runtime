@@ -31,3 +31,25 @@ test("GPT writing stage does not load audit modules",()=>{
  assert.equal(routeSkills(baseline,"write","combat",1000).chosen.length,0);
  assert.deepEqual(routeSkills(baseline,"audit","combat",1000).chosen.map(m=>m.id),["language-audit","combat-clarity"]);
 });
+test("direct chapter save commits the edited candidate atomically",()=>{
+ const db=new NovelStore(":memory:");
+ try{
+  const draft=sample(db.revision());
+  db.saveDraft("current",draft);
+  const invalid={...draft,chapter:{...draft.chapter,body:"岑迟去了码头。"}};
+  assert.throws(()=>db.commit("current",false,undefined,invalid),/approval/);
+  assert.throws(()=>db.commit("current",true,undefined,invalid),/evidence/);
+  assert.deepEqual(db.loadDraft("current"),draft);
+  assert.equal(db.chapters().length,0);
+  const edited={...draft,chapter:{...draft.chapter,body:"岑迟推开院门，回到家。"}};
+  db.commit("current",true,undefined,edited);
+  assert.deepEqual(db.chapter(1),edited.chapter);
+  assert.equal(db.loadDraft("current"),undefined);
+  db.commit("current",true,undefined,{
+   expectedRevision:db.revision(),chapter:{number:2,title:"二",body:"雨停了。"},events:[],
+  });
+  db.reviseCanon({...edited,expectedRevision:db.revision(),chapter:{...edited.chapter,title:"归家"}},true,true);
+  assert.deepEqual(db.pendingHistoryReview(),[]);
+  assert.equal(db.canonVersions(1)[0]?.candidate.chapter.title,"一");
+ }finally{db.close();}
+});

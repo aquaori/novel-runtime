@@ -19,3 +19,12 @@
 ## RC.4 update infrastructure
 
 NSIS + portable builds, signed manifest verification, channels, background download/explicit installation, SQLite snapshots and trusted-main release workflow. Release keys must be configured by owner. No release-to-release real Windows update has yet been verified.
+
+## Desktop writing workspace
+
+- Chapter selection opens an editable manuscript. The directory add action opens the next working chapter and focuses its title. Rich text, Markdown, reading view, and find share the manuscript header with the chapter path and Save. The title and prose occupy the writing surface.
+- Manual edits and applied AI edits both save through the same author-approved chapter operation. Existing chapters retain version history. Direct edits preserve grounded state and only add downstream review when stored narrative state changes.
+- Both sidebars support pointer and keyboard resizing and remember their widths. The writing assistant stays beside the manuscript and uses the selected model from the account catalog. Outline creation supports cancellation and workspace pages return to the current manuscript.
+- Application confirmations use the shared dialog, including chapter import and Lab Runner approval. Windows caption controls receive the modal shade and disabled state through the main process.
+- Verified build, typecheck, 89 unit tests, and Chromium renderer smoke tests with a mocked bridge at 1280 and 420 pixels. Smoke checks covered same-row toolbar geometry, inline editing, direct manual and AI saves, width persistence, outline cancellation, version navigation, and modal state. The native Electron suite was blocked at process launch in this environment. Real model and native Windows control behavior remain to be verified.
+- Fixed a startup race where the assistant mounted while model discovery held the task lock. Assistant and studio snapshots now use authenticated synchronous reads. Verified both snapshots during an active Lab task using a mocked Electron bridge and real SQLite, including rejection of an untrusted frame and a concurrent write. Build, typecheck, and 89 unit tests passed. Native Electron E2E still stopped at process launch.

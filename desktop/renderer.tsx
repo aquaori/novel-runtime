@@ -1,76 +1,2475 @@
-import React,{useEffect,useRef,useState} from "react";
+import React, {useEffect, useRef, useState} from "react";
 import {createRoot} from "react-dom/client";
-import type {Candidate,Chapter,WorkingCopy} from "../src/store.js";
+import type {Candidate, Chapter, WorkingCopy} from "../src/store.js";
 import type {Volume} from "../src/library.js";
 import type {EntityLink} from "../src/retrieval.js";
 import type {Constraint} from "../src/constraints.js";
 import type {CompiledContext} from "../src/context.js";
-import {defaultKnowledge,knowledgeStatuses,knowledgeCategories,type KnowledgeMeta} from "../src/knowledge.js";
+import {defaultKnowledge, knowledgeStatuses, knowledgeCategories, type KnowledgeMeta} from "../src/knowledge.js";
 import type {Finding} from "../src/audit.js";
 import type {ProjectConfig} from "../src/project-config.js";
 import type {NarrativeEvent} from "../src/narrative.js";
-import {sceneTypes,type Scene} from "../src/skills.js";
+import {sceneTypes, type Scene} from "../src/skills.js";
 import {diffLines} from "../src/diff.js";
-import {AuthorStudio,type StudioApi} from "./studio.js";
-import {RichEditor} from "./rich-editor.js";
+import {AuthorStudio, type StudioApi, type StudioPage, studioViews} from "./studio.js";
+import {ManuscriptEditor} from "./rich-editor.js";
 import {EventEditor} from "./event-editor.js";
-import {LabPanel,type LabApi} from "./lab-panel.js";
-import {UpdatePanel,type UpdateApi} from "./update-panel.js";
+import {LabPanel, type LabApi} from "./lab-panel.js";
+import {Dialog, DialogHeader, Icon, type IconName, usePrompts, PromptProvider, PanelResize, useTheme} from "./ui.js";
+import {UpdatePanel, type UpdateApi} from "./update-panel.js";
 import {resolveTaskLength} from "../src/task-length.js";
-import {chooseProfile,callCeiling,type WorkflowChoice} from "../src/adaptive.js";
-type Status={historyReview:number[];embedding:{indexed:number;total:number}|null;project:string;projects:{id:string;title:string}[];volumes:Volume[];working:WorkingCopy|null;entities:EntityLink[];constraints:Constraint[];latestEvents:NarrativeEvent[];usage:{stage:string;model:string;input:number;output:number;total:number;calls:number}[];findings:Finding[];chapters:{number:number;title:string;chars:number}[];documents:({id:string;title:string;required:boolean;chars:number}&KnowledgeMeta)[];revision:number;account:string|null;draft:Candidate|null;job:{id:string;status:string;stages:string[];model:string;recoverable?:boolean;review?:string;included?:string[]}|null;skill:string[];branch:string;branches:string[];config:ProjectConfig;demo:boolean;accounts:{id:string;label:string;connected:boolean}[];activeAccount:string|null};
-type Result={candidate:Candidate;review?:string;included?:string[];findings:Finding[]};
-type Api={bookArchive():Promise<boolean>;bookRestore():Promise<boolean>;quickEdit(a:unknown):Promise<string>;archive():Promise<boolean>;semanticAudit(a:unknown):Promise<Result>;draftGraph(a:unknown):Promise<Result>;backfill(a:unknown):Promise<Candidate>;backfillCommit(a:unknown):Promise<boolean>;benchmark(a:unknown):Promise<{id:string;path:string}|null>;recover():Promise<Chapter>;embed():Promise<{indexed:number;total:number}>;readChapter(n:number):Promise<Chapter>;readDocument(id:string):Promise<{id:string;title:string;body:string;required:boolean}&KnowledgeMeta>;project(a:unknown):Promise<boolean>;volumes(a:unknown):Promise<boolean>;entities(a:unknown):Promise<boolean>;constraints(a:unknown):Promise<boolean>;inspect(a:unknown):Promise<CompiledContext>;versions(a:number):Promise<{id:number;candidate:Candidate;created:number}[]>;history(a:number):Promise<{entity:string;field:string;value:string}[]>;working(a:unknown):Promise<boolean>;importChapters():Promise<number>;manual(a:unknown):Promise<Result>;backup():Promise<boolean>;restore(a:unknown):Promise<boolean>;deepReference():Promise<boolean>;clearDeep():Promise<boolean>;onProgress(cb:(type:string,data:string)=>void):()=>void;usage():Promise<void>;config(a:ProjectConfig):Promise<boolean>;branch(a:unknown):Promise<boolean>;importDocuments():Promise<number>;cancel():Promise<boolean>;revise(a:unknown):Promise<Result>;events(a:unknown):Promise<Result>;skill(a:unknown):Promise<boolean>;deleteDocument(id:string):Promise<boolean>;resume():Promise<Result>;discard():Promise<boolean>;status():Promise<Status>;login(a?:unknown):Promise<unknown>;selectAccount(id:string):Promise<unknown>;forget():Promise<{revoked:boolean}>;models():Promise<{slug:string;name:string}[]>;document(a:unknown):Promise<unknown>;generate(a:unknown):Promise<Result>;prepare(a:unknown):Promise<Result>;commit(a:unknown):Promise<unknown>;export():Promise<boolean>};
-const api=(window as unknown as {novel:Api&StudioApi&LabApi&UpdateApi}).novel;
-function App(){
- const [lab,setLab]=useState(false),[guide,setGuide]=useState(false),[focusMode,setFocusMode]=useState(false),[rich,setRich]=useState<"edit"|"read"|null>(null),[findText,setFindText]=useState(""),[findHint,setFindHint]=useState("");
- const [studio,setStudio]=useState<{tab:string;chapter?:number}|null>(null),[profile,setProfile]=useState<WorkflowChoice>("standard"),[verifySemantics,setVerifySemantics]=useState(false),[extractGraph,setExtractGraph]=useState(false),[lengthMode,setLengthMode]=useState("auto"),[minLength,setMinLength]=useState(200),[maxLength,setMaxLength]=useState(600);
- const [status,setStatus]=useState<Status|null>(null),[models,setModels]=useState<{slug:string;name:string}[]>([]),[model,setModel]=useState("");
- const [title,setTitle]=useState(""),[body,setBody]=useState(""),[goal,setGoal]=useState(""),[query,setQuery]=useState(""),[scene,setScene]=useState("daily"),[extraScenes,setExtraScenes]=useState<Scene[]>([]);
- const [docId,setDocId]=useState("world"),[docTitle,setDocTitle]=useState("世界观"),[docBody,setDocBody]=useState(""),[required,setRequired]=useState(true),[docMeta,setDocMeta]=useState<KnowledgeMeta>(defaultKnowledge),[docDirty,setDocDirty]=useState(false);
- const [configEdit,setConfigEdit]=useState<ProjectConfig|null>(null);
- const [backfill,setBackfill]=useState<Candidate|null>(null);
- const [chapterFilter,setChapterFilter]=useState(""),[benchTask,setBenchTask]=useState("T01"),[benchMode,setBenchMode]=useState("native"),[benchResult,setBenchResult]=useState("");
- const [projectName,setProjectName]=useState(""),[jsonEdit,setJsonEdit]=useState<{kind:"volumes"|"entities"|"constraints";text:string}|null>(null),[contextPreview,setContextPreview]=useState<CompiledContext|null>(null),[versions,setVersions]=useState<{id:number;candidate:Candidate;created:number}[]|null>(null),[historical,setHistorical]=useState<{entity:string;field:string;value:string}[]|null>(null),[historyAt,setHistoryAt]=useState(0),[selection,setSelection]=useState(""),[saved,setSaved]=useState("");
- const editor=useRef<HTMLTextAreaElement>(null);
- const [feedback,setFeedback]=useState(""),[stream,setStream]=useState(""),[stage,setStage]=useState(""),[branchName,setBranchName]=useState(""),[forkAt,setForkAt]=useState(0),[editingEvents,setEditingEvents]=useState(false);
- const [result,setResult]=useState<Result|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[selected,setSelected]=useState<Chapter|null>(null);
- async function load(){const s=await api.status();setStatus(s);if(s.draft){setResult({candidate:s.draft,findings:s.findings,review:s.draft.review??s.job?.review,included:s.draft.included??s.job?.included});setTitle(s.draft.chapter.title);setBody(s.draft.chapter.body);}else{setTitle("第"+(s.chapters.length+1)+"章");setResult(null);setBody("");}if(s.working&&s.working.number===s.chapters.length+1){setTitle(s.working.title);setBody(s.working.body);setSaved("已恢复工作副本");}else setSaved("");setBackfill(null);setContextPreview(null);setVersions(null);setHistorical(null);setHistoryAt(s.chapters.length);setSelection("");setForkAt(s.chapters.length);if(s.account){const m=await api.models();setModels(m);setModel(old=>m.some(x=>x.slug===old)?old:m[0]?.slug??"");}}
- async function run(f:()=>Promise<unknown>){setBusy(true);setError("");setStream("");setStage("");try{await f();}catch(e){setError(e instanceof Error?e.message:String(e));try{setStatus(await api.status());}catch{}}finally{setBusy(false);}}
- useEffect(()=>{void run(load);return api.onProgress((type,data)=>{if(type==="stage"){setStage(data);if(data==="write")setStream("");}else setStream(old=>old+data);});},[]);
- const taskLength=lengthMode==="custom"?{min:minLength,max:maxLength}:lengthMode==="chapter"&&status?{min:status.config.minChars,max:status.config.maxChars}:lengthMode==="scene"?{min:200,max:600}:lengthMode==="paragraph"?{min:80,max:300}:undefined;
- let lengthHint="";let lengthInvalid=false;try{if(status){const l=resolveTaskLength(goal,status.config,taskLength);lengthHint=l.min+"–"+l.max+" 汉字";}}catch(e){lengthInvalid=true;lengthHint=e instanceof Error?e.message:String(e);}
- function apply(r:Result){setSaved("");setSelection("");setEditingEvents(false);setResult(r);setTitle(r.candidate.chapter.title);setBody(r.candidate.chapter.body);setSelected(null);}
- const dirty=!!result&&(result.candidate.chapter.body!==body||result.candidate.chapter.title!==title);const stale=!!result&&result.candidate.expectedRevision!==status?.revision;
- const scope=status?status.project+"/"+status.branch+"/"+(status.chapters.length+1):"";
- async function saveWorking(){if(!status||selected||(!body&&!dirty&&!status.working)||result&&!dirty&&saved!=="待保存")return;await api.working({project:status.project,branch:status.branch,number:status.chapters.length+1,title,body});setSaved("已自动保存");}
- useEffect(()=>{if(!status||busy||selected||(!body&&!dirty&&!status.working)||result&&!dirty&&saved!=="待保存")return;const t=setTimeout(()=>{void saveWorking().catch(()=>setSaved("自动保存未完成，请稍后重试"));},600);return()=>clearTimeout(t);},[scope,title,body,dirty,busy,selected]);
- useEffect(()=>{const key=(e:KeyboardEvent)=>{if(!(e.ctrlKey||e.metaKey)||e.altKey)return;const k=e.key.toLowerCase();if(k==="s"){e.preventDefault();if(!busy&&!selected&&!studio&&!rich)void run(saveWorking);}else if(k==="f"&&!studio&&!rich){e.preventDefault();document.querySelector<HTMLInputElement>('input[aria-label="搜索章节"]')?.focus();}else if(k==="j"&&e.shiftKey&&!busy&&!studio&&!rich){e.preventDefault();void run(async()=>{await saveWorking();setStudio({tab:"copilot"});});}};window.addEventListener("keydown",key);return()=>window.removeEventListener("keydown",key);},[busy,selected,studio,rich,scope,title,body,dirty]);
- async function switchTo(action:()=>Promise<unknown>){await saveWorking();await action();setSelected(null);await load();}
- function editMeta(kind:"volumes"|"entities"|"constraints"){if(status)setJsonEdit({kind,text:JSON.stringify(status[kind],null,2)});}
- const activeForeshadowing=status?.latestEvents.filter(e=>e.kind==="foreshadowing"&&e.value!=="resolved")??[];
- function findNext(){const el=editor.current;if(!el||!findText)return;let at=body.indexOf(findText,el.selectionEnd);if(at<0)at=body.indexOf(findText);if(at<0){setFindHint("未找到");return;}el.focus();el.setSelectionRange(at,at+findText.length);setSelection(findText);setFindHint("位置 "+(at+1));}
- return <div className={"shell"+(focusMode?" focusMode":"")}>
- <aside className="projectSidebar"><h2>Novel Runtime</h2><small>{status?.config.title??"长篇小说工作台"}</small><nav className="quickNav" aria-label="创作导航">{[["copilot","协作"],["plan","大纲"],["timeline","图谱"],["meta","知识"],["memory","记忆"],["history","历史"]].map(([tab,label])=><button key={tab} disabled={busy||!status} onClick={()=>run(async()=>{await saveWorking();setStudio({tab});})}>{label}</button>)}</nav><button disabled={busy} onClick={()=>run(async()=>{await saveWorking();setLab(true);})}>Lab Runner · 本地验收</button><button className="guideButton" disabled={busy} onClick={()=>setGuide(true)}>使用指南 · 快捷键</button><h3>小说工程</h3><select aria-label="当前小说" value={status?.project??"legacy"} disabled={busy} onChange={e=>{const id=e.target.value;void run(()=>switchTo(()=>api.project({id})));}}>{status?.projects.map(p=><option key={p.id} value={p.id}>{p.title}</option>)}</select><input placeholder="新小说书名" value={projectName} onChange={e=>setProjectName(e.target.value)}/><button disabled={busy||!projectName.trim()} onClick={()=>run(async()=>{await switchTo(()=>api.project({create:true,title:projectName}));setProjectName("");})}>创建小说</button><h3>剧情分支</h3><select aria-label="当前分支" value={status?.branch??"main"} disabled={busy} onChange={e=>{const name=e.target.value;void run(()=>switchTo(()=>api.branch({name})));}}>{status?.branches.map(b=><option key={b}>{b}</option>)}</select><input placeholder="新分支名" value={branchName} onChange={e=>setBranchName(e.target.value)}/><label>从第 <input type="number" min={0} max={status?.chapters.length??0} value={forkAt} onChange={e=>setForkAt(Number(e.target.value))}/> 章分支</label><button disabled={busy||!branchName.trim()} onClick={()=>run(async()=>{if(!confirm("新分支将继承指定章节及当前知识文档，请检查其中是否包含后续剧情。"))return;await switchTo(()=>api.branch({name:branchName,fork:true,through:forkAt}));setBranchName("");})}>创建分支</button><h3>项目配置</h3>{status&&<button disabled={busy} onClick={()=>setConfigEdit({...status.config})}>书名与篇幅设置</button>}<h3>正式章节</h3><button disabled={busy} onClick={()=>setStudio({tab:"meta"})}>分卷设置</button><button disabled={busy||!!result||!!body} onClick={()=>run(async()=>{await api.importChapters();await load();})}>批量导入已有章节</button><input aria-label="搜索章节" placeholder="搜索章节" value={chapterFilter} onChange={e=>setChapterFilter(e.target.value)}/>{status?.chapters.filter(c=>!chapterFilter||c.title.includes(chapterFilter)||String(c.number)===chapterFilter).map(c=><React.Fragment key={c.number}>{status.volumes.filter(v=>v.startChapter===c.number).map(v=><h4 key={v.startChapter}>{v.title}</h4>)}<button onClick={()=>run(async()=>{await saveWorking();setSelected(await api.readChapter(c.number));})}>{c.title}</button></React.Fragment>)}<button onClick={()=>setSelected(null)}>当前草稿</button><button disabled={busy} onClick={()=>run(()=>api.export())}>导出 Markdown</button><button disabled={busy} onClick={()=>run(()=>api.backup())}>备份正式项目 JSON</button><button disabled={busy} onClick={()=>run(async()=>{await saveWorking();await api.archive();})}>备份完整分支档案</button><button disabled={busy} onClick={()=>run(async()=>{await saveWorking();await api.bookArchive();})}>备份整本小说（所有分支）</button><button disabled={busy} onClick={()=>run(async()=>{await saveWorking();if(await api.bookRestore()){setSelected(null);await load();}})}>恢复整本小说为新工程</button><button disabled={busy||!branchName.trim()} onClick={()=>run(async()=>{await saveWorking();if(await api.restore({name:branchName})){setSelected(null);setBranchName("");await load();}})}>恢复备份至新分支</button>
- <details className="sidebarDetails"><summary>写作 Skill</summary><small>{status?.skill.join(" · ")}</small><button disabled={busy} onClick={()=>run(async()=>{await api.skill({strict:false});setStatus(await api.status());})}>导入 Skill（轻介入）</button><button disabled={busy} onClick={()=>run(async()=>{await api.skill({strict:true});setStatus(await api.status());})}>导入 Skill（严格语言基线）</button><button disabled={busy} onClick={()=>run(async()=>{await api.deepReference();setStatus(await api.status());})}>选择一篇深读参考</button><button disabled={busy} onClick={()=>run(async()=>{await api.clearDeep();setStatus(await api.status());})}>移除深读参考</button></details><details className="sidebarDetails"><summary>知识库录入</summary><button disabled={busy} onClick={()=>setStudio({tab:"meta"})}>人物别名与关联</button><button disabled={busy} onClick={()=>setStudio({tab:"meta"})}>世界规则约束</button><button disabled={busy} onClick={()=>run(async()=>{await api.importDocuments();setStatus(await api.status());})}>导入 Markdown / TXT</button>{status?.documents.map(d=><button key={d.id} onClick={()=>run(async()=>{const doc=await api.readDocument(d.id);setDocId(doc.id);setDocTitle(doc.title);setDocBody(doc.body);setRequired(doc.required);setDocMeta({status:doc.status,category:doc.category,effectiveChapter:doc.effectiveChapter});setDocDirty(false);})}>{d.title} · {d.status}</button>)}<input value={docId} onChange={e=>{setDocId(e.target.value);setDocDirty(true);}} placeholder="文档 ID"/><input value={docTitle} onChange={e=>{setDocTitle(e.target.value);setDocDirty(true);}} placeholder="标题"/><textarea value={docBody} onChange={e=>{setDocBody(e.target.value);setDocDirty(true);}} placeholder="粘贴设定、人物、伏笔等"/><label>知识状态<select aria-label="知识状态" value={docMeta.status} onChange={e=>{setDocMeta({...docMeta,status:e.target.value as KnowledgeMeta["status"]});setDocDirty(true);}}>{knowledgeStatuses.map((x,i)=><option key={x} value={x}>{["正式设定","未来规划","待定方案","已废弃"][i]}</option>)}</select></label><label>类别<select aria-label="知识类别" value={docMeta.category} onChange={e=>{setDocMeta({...docMeta,category:e.target.value as KnowledgeMeta["category"]});setDocDirty(true);}}>{knowledgeCategories.map((x,i)=><option key={x} value={x}>{["创作纲领","世界观","人物","大纲","伏笔","语言风格","笔记"][i]}</option>)}</select></label><label>正式生效章 <input type="number" min="0" value={docMeta.effectiveChapter} onChange={e=>{setDocMeta({...docMeta,effectiveChapter:Number(e.target.value)});setDocDirty(true);}}/></label><label><input type="checkbox" checked={required} onChange={e=>{setRequired(e.target.checked);setDocDirty(true);}}/> 必须加载</label><button disabled={busy||!docBody.trim()} onClick={()=>run(async()=>{await api.document({id:docId,title:docTitle,body:docBody,required,meta:docMeta});setDocBody("");setDocDirty(false);setStatus(await api.status());})}>保存知识</button>{docDirty&&<button disabled={busy} onClick={()=>{if(confirm("放弃未保存的知识库输入？")){setDocBody("");setDocDirty(false);}}}>放弃未保存的知识库输入</button>}<button disabled={busy||!status?.documents.some(d=>d.id===docId)} onClick={()=>run(async()=>{if(confirm("删除此知识文档？")){await api.deleteDocument(docId);setDocBody("");setDocDirty(false);setStatus(await api.status());}})}>删除所选知识</button></details></aside>
- <main><header><button disabled={busy} onClick={()=>setFocusMode(x=>!x)}>{focusMode?"退出专注":"专注模式"}</button><button className="primary" disabled={busy||!status} onClick={()=>run(async()=>{await saveWorking();setStudio({tab:"copilot"});})}>创作工作台</button><span>{status?.account??"未连接 ChatGPT"}</span>{!status?.demo&&!!status?.accounts.length&&<select aria-label="ChatGPT 账户" disabled={busy} value={status.activeAccount??""} onChange={e=>run(async()=>{await api.selectAccount(e.target.value);await load();})}><option value="" disabled>选择账户</option>{status.accounts.map(a=><option key={a.id} value={a.id}>{a.label}{a.connected?"":"（需授权）"}</option>)}</select>}{!status?.demo&&<button disabled={busy} onClick={()=>run(async()=>{if(!confirm("连接后，仅在主动创作或审稿时向 OpenAI 发送所需的小说片段和指令。凭据只保存在本机加密存储。"))return;await api.login();await load();})}>Continue with ChatGPT</button>}<button disabled={busy} onClick={()=>run(()=>api.usage())}>使用额度</button>{status?.account&&!status.demo&&<><button disabled={busy} onClick={()=>run(async()=>{if(!confirm("添加另一个独立的 ChatGPT 账户？不会自动切换账户以规避额度。"))return;await api.login({newAccount:true});await load();})}>添加账户</button><button disabled={busy} onClick={()=>run(async()=>{const r=await api.forget();setModels([]);setModel("");await load();if(!r.revoked)setError("已退出本地账户，未确认服务器撤销。请前往 ChatGPT 设置 → 用量断开连接。");})}>退出账户</button></>}</header>
- {!!status?.historyReview.length&&<div className="notice">历史修订后尚有 {status.historyReview.length} 章待复核。<button disabled={busy} onClick={()=>setStudio({tab:"history"})}>查看</button></div>}{error&&<p role="alert" className="error">{error}</p>}
- {selected?<article><h1>{selected.title}</h1><button disabled={busy} onClick={()=>setRich("read")}>阅读模式</button><button disabled={busy} onClick={()=>setStudio({tab:"history",chapter:selected.number})}>修订正式章节</button><button disabled={busy||!model} onClick={()=>run(async()=>{if(!confirm("为此正式章节提取历史状态？不会改写原文，需另行确认。"))return;setBackfill(await api.backfill({number:selected.number,model}));})}>提取历史状态</button><div className="prose">{selected.body}</div></article>:<>
- <section className="task"><label>执行模式<select aria-label="执行模式" value={profile} onChange={e=>setProfile(e.target.value as WorkflowChoice)}><option value="quick">快速（2次）</option><option value="standard">常规</option><option value="deep">深度</option><option value="auto">自动</option></select></label><small>最多 {callCeiling(chooseProfile(profile,[scene as Scene,...extraScenes]),status?.config.autoRevision??0)+Number(verifySemantics)+Number(extractGraph)} 次模型请求</small><label className="checkRow"><input type="checkbox" checked={verifySemantics} disabled={busy} onChange={e=>setVerifySemantics(e.target.checked)}/>双向证据核验（+1）</label><label className="checkRow"><input type="checkbox" checked={extractGraph} disabled={busy} onChange={e=>setExtractGraph(e.target.checked)}/>自动提取叙事图谱（+1）</label><label>本次创作篇幅<select aria-label="本次创作篇幅" disabled={busy} value={lengthMode} onChange={e=>setLengthMode(e.target.value)}><option value="auto">自动（根据目标或项目默认）</option><option value="chapter">完整章节</option><option value="scene">短场景</option><option value="paragraph">过渡段落</option><option value="custom">自定义</option></select></label>{lengthMode==="custom"&&<div className="toolbar"><label>最少汉字<input type="number" min={1} max={20000} value={minLength} onChange={e=>setMinLength(Number(e.target.value))}/></label><label>最多汉字<input type="number" min={1} max={20000} value={maxLength} onChange={e=>setMaxLength(Number(e.target.value))}/></label></div>}<small className={lengthInvalid?"error":""}>{lengthHint}</small><label>模型<select value={model} onChange={e=>setModel(e.target.value)}>{models.map(m=><option key={m.slug} value={m.slug}>{m.name}</option>)}</select></label><label>场景<select value={scene} onChange={e=>setScene(e.target.value)}>{sceneTypes.map((s,i)=><option key={s} value={s}>{["日常","战斗","悬疑","关系","过渡","智斗","时间跳跃","探索","群像","高潮","结局","卷结构","中段节奏"][i]}</option>)}</select></label><label>附加戏型<select aria-label="附加戏型" value="" disabled={busy||extraScenes.length>=3} onChange={e=>{const x=e.target.value as Scene;if(x&&!extraScenes.includes(x)&&x!==scene)setExtraScenes([...extraScenes,x]);}}><option value="">选择（最多3项）</option>{sceneTypes.filter(x=>x!==scene&&!extraScenes.includes(x)).map(x=><option key={x} value={x}>{x}</option>)}</select></label><div className="scene-tags">{extraScenes.map(x=><button key={x} onClick={()=>setExtraScenes(extraScenes.filter(y=>y!==x))}>{x} ×</button>)}</div><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="相关人物、事件、伏笔（空格分隔）"/><textarea value={goal} onChange={e=>setGoal(e.target.value)} placeholder="本章目标及明确约束"/><button disabled={busy||lengthInvalid||!model||!goal.trim()||!!result||!!status?.historyReview.length} onClick={()=>run(async()=>{if(body.trim()&&!confirm("生成会替换工作副本，确定继续？"))return;await saveWorking();apply(await api.generate({model,goal,query,scene,extraScenes,title,profile,verifySemantics,extractGraph,length:taskLength}));setStatus(await api.status());})}>规划并创作</button>{status?.job&&["pending","running","failed"].includes(status.job.status)&&<button disabled={busy||!status.account} onClick={()=>run(async()=>{apply(await api.resume());setStatus(await api.status());})}>恢复任务（{status.job.stages.join(" → ")}）</button>}{status?.job?.recoverable&&<button disabled={busy} onClick={()=>run(async()=>{if(!confirm("结束原任务并取回已生成正文为工作副本？未完成审稿与事件提取，不会进入正式历史。"))return;await api.recover();await load();})}>取回已生成正文</button>}</section>
- <div className="manuscriptTools"><button disabled={busy} onClick={()=>setRich("edit")}>富文本编辑</button><button disabled={busy||!body.trim()} onClick={()=>setRich("read")}>阅读预览</button><input aria-label="查找正文" placeholder="查找正文" value={findText} onChange={e=>setFindText(e.target.value)} onKeyDown={e=>{if(e.key==="Enter")findNext();}}/><button disabled={busy||!findText} onClick={findNext}>下一处</button><small>{findHint}</small></div><input disabled={busy} className="chapter-title" value={title} onChange={e=>setTitle(e.target.value)}/><textarea ref={editor} disabled={busy} className="editor" value={busy&&stream?stream:body} onSelect={e=>{const t=e.currentTarget;setSelection(t.value.slice(t.selectionStart,t.selectionEnd));}} onChange={e=>{setBody(e.target.value);setSelection("");setSaved("待保存");}} placeholder="正文草稿将在这里出现"/>
- <div className="revision"><input placeholder="定向修改意见" value={feedback} onChange={e=>setFeedback(e.target.value)}/><button disabled={busy||!model||!result||!feedback.trim()} onClick={()=>run(async()=>{apply(await api.revise({model,title,body,query,feedback,selection}));setFeedback("");})}>{selection?"修改选中片段":"定向修订"}</button><button disabled={busy||!model||!selection||!feedback.trim()||!!selected} onClick={()=>run(async()=>{if(!confirm("仅修改选区并保存工作副本（1次模型请求），提交前仍需重新验收。"))return;const next=await api.quickEdit({model,title,body,query,feedback,selection});setBody(next);setSelection("");setFeedback("");setSaved("待保存");setStatus(await api.status());})}>快速修改选区（1次）</button></div><footer><small>{saved}</small>{busy&&<button onClick={()=>api.cancel()}>取消推理</button>}<span>{(body.match(/\p{Script=Han}/gu)??[]).length} 汉字 · {busy?"执行中 · "+stage:dirty?"修改未重新验收":"草稿"}</span><button disabled={busy||!model||!result||!dirty&&!stale} onClick={()=>run(async()=>{if(stale&&!confirm("知识库已经更新，按当前正式设定重新验收？"))return;apply(await api.prepare({model,body,title,query,rebase:stale}));})}>重新提取状态</button><button disabled={busy||!body.trim()||!title.trim()||!!result&&status?.job?.model!=="manual"} onClick={()=>run(async()=>{apply(await api.manual({title,body}));setStatus(await api.status());})}>手动稿件验收</button><button disabled={busy||dirty||stale||!result||!!status?.historyReview.length||result.findings.some(f=>f.severity==="error")} onClick={()=>run(async()=>{if(!confirm("确认正文及右侧全部状态变更？"))return;await api.commit({approved:true,body,title});setResult(null);setBody("");await load();})}>确认并提交</button><button disabled={busy||(!result&&!status?.job&&!body)} onClick={()=>run(async()=>{if(confirm("放弃当前草稿及任务？")){await api.discard();setResult(null);setBody("");await load();}})}>放弃草稿</button></footer></>}
- </main><aside className="inspector"><h3>Harness Inspector</h3><small>Canon revision {status?.revision??0}</small><h3>上下文</h3>{status?.embedding&&<><small>本地向量索引 {status.embedding.indexed}/{status.embedding.total}</small><button disabled={busy} onClick={()=>run(async()=>{if(!confirm("使用本机 Ollama 服务处理小说分块？请确认模型在本地运行。"))return;await api.embed();setStatus(await api.status());})}>建立/补全向量索引</button></>}<button disabled={busy} onClick={()=>run(async()=>setContextPreview(await api.inspect({query,goal,profile,length:taskLength,scenes:[scene,...extraScenes]})))}>预览检索</button><small>{result?.candidate.estimatedTokens??contextPreview?.estimatedTokens??0} 估算 Tokens（仅知识上下文）</small>{(contextPreview?.trace??result?.candidate.trace)?.slice(0,100).map(x=><details key={x.id}><summary>{x.included?"✓":"–"} {x.source}</summary><small>{x.layer} · {x.chars} 字符 · {x.reason.join(" / ")}</small></details>)}{contextPreview&&<details><summary>完整预览</summary><pre className="preview">{contextPreview.text}</pre></details>}{!result?.candidate.trace&&!contextPreview&&result?.included?.map(x=><p key={x}>{x}</p>)}<h3>写作基准</h3><details><summary>独立匿名测试</summary><label>命题<select aria-label="基准命题" value={benchTask} onChange={e=>setBenchTask(e.target.value)}><option value="T01">最后一班渡船</option><option value="T02">第十七张照片</option><option value="T03">钟楼之下</option></select></label><label>实验组<select aria-label="基准实验组" value={benchMode} onChange={e=>setBenchMode(e.target.value)}><option value="native">原生（1次）</option><option value="full">完整规则注入（1次）</option><option value="adaptive">分阶段介入（最多4次）</option></select></label><button disabled={busy||!model} onClick={()=>run(async()=>{const r=await api.benchmark({model,task:benchTask,mode:benchMode});if(r)setBenchResult(r.path);})}>执行独立测试</button><small>{benchResult||"只将匿名正文交给评审；private 目录保存映射和中间结果。"}</small></details><h3>模型实际用量</h3>{status?.usage.map((u,i)=><p key={i}>{u.stage}: {u.input} 入 / {u.output} 出 ({u.calls} 次)</p>)}<small>仅记录服务端返回的用量，非订阅余额。</small><h3>叙事状态</h3><label>历史章 <input type="number" min="0" max={status?.chapters.length??0} value={historyAt} onChange={e=>setHistoryAt(Number(e.target.value))}/></label><button disabled={busy} onClick={()=>run(async()=>setHistorical(await api.history(historyAt)))}>查询历史状态</button>{historical?.map((e,i)=><p key={i}>{e.entity} · {e.field}: {e.value}</p>)}<details><summary>未回收伏笔 ({activeForeshadowing.length})</summary>{activeForeshadowing.map(e=><p key={e.id}>{e.entityId} · {e.field} · 第{e.chapter}章</p>)}</details><h3>稿件历史</h3><button disabled={busy} onClick={()=>run(async()=>setVersions(await api.versions(selected?.number??((status?.chapters.length??0)+1))))}>查看版本</button>{versions?.map(v=><details key={v.id}><summary>{new Date(v.created).toLocaleString()} · {v.candidate.chapter.body.length} 字符</summary><div className="preview diff">{diffLines(v.candidate.chapter.body,selected?.body??body).map((line,i)=><div key={i} className={line.kind}>{line.kind==="add"?"+ ":line.kind==="remove"?"− ":"  "}{line.text||" "}</div>)}</div>{!selected&&<button disabled={busy} onClick={()=>{setBody(v.candidate.chapter.body);setTitle(v.candidate.chapter.title);setSaved("待保存");}}>恢复到工作副本（需重新验收）</button>}</details>)}<h3>文学审稿</h3>{result?.candidate.report?.structured?result.candidate.report.issues.length?result.candidate.report.issues.map((x,i)=><div className="event" key={i}><b>{x.category} · {x.severity}</b><p>{x.explanation}</p><small>{x.quote}</small><p>{x.instruction}</p></div>):<p>未发现有证据的审稿问题。</p>:<pre>{result?.review??"暂无审稿"}</pre>}<h3>一致性检查</h3>{result&&!dirty&&!stale&&<><button disabled={busy||!model} onClick={()=>run(async()=>{if(confirm("使用一次额外模型请求核验双向证据？"))setResult(await api.semanticAudit({model,query,goal}));})}>语义一致性核验</button>{result.candidate.semanticAudit&&<section><small>核验资料 {result.candidate.semanticAudit.checkedReferences} 项，过滤无效提议 {result.candidate.semanticAudit.rejected} 项；以下均为待作者判断的模型提议。</small>{result.candidate.semanticAudit.conflicts.map((x,i)=><div className="event" key={i}><b>{x.category}</b><p>{x.explanation}</p><small>正文：{x.quote}</small><p>{x.referenceId}：{x.referenceQuote}</p></div>)}</section>}</>}{result?.findings.map((f,i)=><p className={f.severity==="error"?"error":""} key={i}>{f.severity}: {f.message}</p>)}<h3>待确认状态变更</h3>{backfill&&<section><p>历史章 {backfill.chapter.number} · {backfill.events.length} 项提议</p>{backfill.events.map(e=><div key={e.id} className="event"><b>{e.entityId} · {e.field}</b><p>{e.value}</p><small>{e.source.quote}</small><button disabled={busy} onClick={()=>setBackfill({...backfill,events:backfill.events.filter(x=>x.id!==e.id)})}>移除此项</button></div>)}<button disabled={busy||!backfill.events.length} onClick={()=>run(async()=>{if(!confirm("确认回填这些状态？将重新验证后续历史。"))return;await api.backfillCommit({candidate:backfill,approved:true});setBackfill(null);setStatus(await api.status());})}>确认历史回填</button><button onClick={()=>setBackfill(null)}>放弃回填</button></section>}{result&&!dirty&&<button disabled={busy} onClick={()=>{setEditingEvents(true);}}>编辑状态变更</button>}{editingEvents&&result&&!dirty&&<EventEditor events={result.candidate.events} chapter={result.candidate.chapter.number} body={body} busy={busy} onClose={()=>setEditingEvents(false)} onSave={events=>run(async()=>{const updated=await api.events({events});setResult(old=>({...updated,review:old?.review,included:old?.included}));setEditingEvents(false);})}/>}{result&&!dirty&&!stale&&<details><summary>本章叙事图谱（可选）</summary><p>从验收稿提取时间、位置、因果与获知信息，逐项核对。新增图谱会和正式正文一起提交。</p><button disabled={busy||!model} onClick={()=>run(async()=>{if(!confirm("执行一次额外模型提取？"))return;const r=await api.draftGraph({model});setResult(r);})}>提取本章叙事图谱</button>{result.candidate.graph&&<><pre className="preview">{JSON.stringify(result.candidate.graph,null,2)}</pre><button disabled={busy} onClick={()=>run(async()=>setResult(await api.draftGraph({remove:true})))}>移除本章图谱提案</button></>}</details>}{result?.candidate.events.map(e=><div key={e.id} className="event"><b>{e.entityId} · {e.field}</b><p>{e.value}</p><small>“{e.source.quote}”</small></div>)}</aside>
- {rich&&<RichEditor body={selected?.body??body} readOnly={rich==="read"} onClose={()=>setRich(null)} onApply={text=>{setBody(text);setSaved("待保存");setSelection("");setRich(null);}}/>}
- {guide&&<div className="guideBackdrop" onClick={()=>setGuide(false)}><section role="dialog" aria-modal="true" aria-label="使用指南" className="guideDialog" onClick={e=>e.stopPropagation()} onKeyDown={e=>{if(e.key==="Escape")setGuide(false);}}><h2>开始创作</h2><ol><li>新建小说，导入已有设定或正文。知识库内正式设定、未来规划和废弃内容应明确区分。</li><li>打开创作工作台，使用协作助手或五级大纲明确下一章目标。</li><li>选择模型，检查检索资料，生成或手动编辑正文。快速选区修改只产生工作副本。</li><li>核对状态提议、审稿与语义核验，确认后提交正式章节。</li><li>定期保存完整分支档案。跨章修改使用原子修订批次。</li></ol><h3>快捷键</h3><p>Ctrl / ⌘ + S 保存工作副本；Ctrl / ⌘ + F 搜索章节；Ctrl / ⌘ + Shift + J 打开作者协作；Esc 关闭指南。</p><p>Demo 不消耗模型额度；正式模型调用需登录并有可用订阅额度。</p><button autoFocus onClick={()=>setGuide(false)}>开始使用</button></section></div>}
- <UpdatePanel api={api} blocked={busy||!status||docDirty||!!(studio||rich||lab||guide||configEdit||jsonEdit||backfill||editingEvents)} install={async()=>{
-  if(!status||busy||docDirty||studio||rich||lab||guide||configEdit||jsonEdit||backfill||editingEvents)throw Error("请先保存并关闭编辑面板");
-  setBusy(true);
-  try{await saveWorking();return await api.updateInstall({approved:true,project:status.project,branch:status.branch,revision:status.revision});}finally{setBusy(false);}
- }}/>
- {lab&&<LabPanel api={api} model={model} demo={!!status?.demo} hasSkill={!!status?.skill.includes("A")} embeddingModel={status?.config.embeddingModel} busy={busy} run={run} stage={stage} onClose={()=>setLab(false)}/>}
- {studio&&<AuthorStudio api={api} model={model} busy={busy} run={run} initialTab={studio.tab} initialChapter={studio.chapter} onClose={()=>{setStudio(null);void run(async()=>{const s=await api.status();setStatus(s);if(selected)setSelected(await api.readChapter(selected.number));});}} onChange={async()=>{setStatus(await api.status());}} onGoal={g=>{setGoal(g);setSelected(null);setStudio(null);}}/>}
- {jsonEdit&&<div className="modalBackdrop"><form className="modal wide" onSubmit={e=>{e.preventDefault();void run(async()=>{await api[jsonEdit.kind](JSON.parse(jsonEdit.text));setJsonEdit(null);setStatus(await api.status());});}}><h2>{jsonEdit.kind==="volumes"?"分卷":jsonEdit.kind==="entities"?"实体关联":"正式约束"}</h2><small>{jsonEdit.kind==="volumes"?'格式 [{"title":"第一卷","startChapter":1}]':jsonEdit.kind==="entities"?'格式 [{"id":"人物","aliases":["昵称"],"related":[]}]':'格式 [{"id":"mana","type":"range","entity":"人物","field":"resource:mana","min":0,"max":100}]'} </small><textarea aria-label="JSON配置" value={jsonEdit.text} onChange={e=>setJsonEdit({...jsonEdit,text:e.target.value})}/><div><button type="button" onClick={()=>setJsonEdit(null)}>取消</button><button disabled={busy} type="submit">保存</button></div></form></div>}
- {configEdit&&<div className="modalBackdrop"><form className="modal" onSubmit={e=>{e.preventDefault();void run(async()=>{await api.config(configEdit);setConfigEdit(null);setStatus(await api.status());});}}><h2>项目参数</h2><label>书名<input value={configEdit.title} onChange={e=>setConfigEdit({...configEdit,title:e.target.value})}/></label>{([["targetChapters","预计总章数"],["volumes","卷数"],["minChars","单章最少汉字"],["maxChars","单章最多汉字"],["mainlinePercent","主线占比（%）"],["contextBudget","知识上下文字符预算"],["recentChapters","近期正文篇数"],["skillBudget","Skill 字符预算"],["tokenBudget","知识上下文估算 Token 上限"],["autoRevision","自动局部修订次数（0–2）"],["requestBudget","单次请求 BPE 预算"]] as const).map(([key,label])=><label key={key}>{label}<input type="number" min={key==="autoRevision"?0:1} value={configEdit[key]??0} onChange={e=>setConfigEdit({...configEdit,[key]:Number(e.target.value)})}/></label>)}<label>本地 Ollama 嵌入模型（可选）<input placeholder="留空关闭" value={configEdit.embeddingModel??""} onChange={e=>setConfigEdit({...configEdit,embeddingModel:e.target.value})}/></label><small>仅向 127.0.0.1:11434 请求；需自行安装本地模型。</small><div><button type="button" onClick={()=>setConfigEdit(null)}>取消</button><button disabled={busy} type="submit">保存</button></div></form></div>}
- </div>;
+import {chooseProfile, callCeiling, type WorkflowChoice} from "../src/adaptive.js";
+type Status = {
+  historyReview: number[];
+  embedding: {indexed: number; total: number} | null;
+  project: string;
+  projects: {id: string; title: string}[];
+  volumes: Volume[];
+  working: WorkingCopy | null;
+  entities: EntityLink[];
+  constraints: Constraint[];
+  latestEvents: NarrativeEvent[];
+  usage: {stage: string; model: string; input: number; output: number; total: number; calls: number}[];
+  findings: Finding[];
+  chapters: {number: number; title: string; chars: number}[];
+  documents: ({id: string; title: string; required: boolean; chars: number} & KnowledgeMeta)[];
+  revision: number;
+  account: string | null;
+  draft: Candidate | null;
+  job: {
+    id: string;
+    status: string;
+    stages: string[];
+    model: string;
+    recoverable?: boolean;
+    review?: string;
+    included?: string[];
+  } | null;
+  skill: string[];
+  branch: string;
+  branches: string[];
+  config: ProjectConfig;
+  demo: boolean;
+  accounts: {id: string; label: string; connected: boolean}[];
+  activeAccount: string | null;
+};
+type Result = {candidate: Candidate; review?: string; included?: string[]; findings: Finding[]};
+type Api = {
+  saveChapter(a: unknown): Promise<Chapter>;
+  bookArchive(): Promise<boolean>;
+  bookRestore(): Promise<boolean>;
+  quickEdit(a: unknown): Promise<string>;
+  archive(): Promise<boolean>;
+  semanticAudit(a: unknown): Promise<Result>;
+  draftGraph(a: unknown): Promise<Result>;
+  backfill(a: unknown): Promise<Candidate>;
+  backfillCommit(a: unknown): Promise<boolean>;
+  benchmark(a: unknown): Promise<{id: string; path: string} | null>;
+  recover(): Promise<Chapter>;
+  embed(): Promise<{indexed: number; total: number}>;
+  readChapter(n: number): Promise<Chapter>;
+  readDocument(id: string): Promise<{id: string; title: string; body: string; required: boolean} & KnowledgeMeta>;
+  project(a: unknown): Promise<boolean>;
+  volumes(a: unknown): Promise<boolean>;
+  entities(a: unknown): Promise<boolean>;
+  constraints(a: unknown): Promise<boolean>;
+  inspect(a: unknown): Promise<CompiledContext>;
+  versions(a: number): Promise<{id: number; candidate: Candidate; created: number}[]>;
+  history(a: number): Promise<{entity: string; field: string; value: string}[]>;
+  working(a: unknown): Promise<boolean>;
+  importChapters(): Promise<number>;
+  manual(a: unknown): Promise<Result>;
+  backup(): Promise<boolean>;
+  restore(a: unknown): Promise<boolean>;
+  deepReference(): Promise<boolean>;
+  clearDeep(): Promise<boolean>;
+  onProgress(cb: (type: string, data: string) => void): () => void;
+  usage(): Promise<void>;
+  config(a: ProjectConfig): Promise<boolean>;
+  branch(a: unknown): Promise<boolean>;
+  importDocuments(): Promise<number>;
+  cancel(): Promise<boolean>;
+  revise(a: unknown): Promise<Result>;
+  events(a: unknown): Promise<Result>;
+  skill(a: unknown): Promise<boolean>;
+  deleteDocument(id: string): Promise<boolean>;
+  resume(): Promise<Result>;
+  discard(): Promise<boolean>;
+  status(): Promise<Status>;
+  login(a?: unknown): Promise<unknown>;
+  selectAccount(id: string): Promise<unknown>;
+  forget(): Promise<{revoked: boolean}>;
+  models(): Promise<{slug: string; name: string}[]>;
+  document(a: unknown): Promise<unknown>;
+  generate(a: unknown): Promise<Result>;
+  prepare(a: unknown): Promise<Result>;
+  commit(a: unknown): Promise<unknown>;
+  export(): Promise<boolean>;
+};
+const api = (window as unknown as {novel: Api & StudioApi & LabApi & UpdateApi}).novel;
+const sceneLabels = Object.fromEntries(
+  sceneTypes.map((scene, index) => [
+    scene,
+    [
+      "日常",
+      "战斗",
+      "悬疑",
+      "关系",
+      "过渡",
+      "智斗",
+      "时间跳跃",
+      "探索",
+      "群像",
+      "高潮",
+      "结局",
+      "卷结构",
+      "中段节奏",
+    ][index],
+  ]),
+);
+type DeskTab = "assistant" | "compose" | "review" | "reference";
+type WorkspacePage = "manuscript" | "knowledge" | "lab" | StudioPage;
+const workspaces: {page: WorkspacePage; label: string; icon: IconName}[] = [
+  {page: "manuscript", label: "稿件", icon: "pen"},
+  {page: "plan", label: "大纲规划", icon: "outline"},
+  {page: "timeline", label: "叙事图谱", icon: "graph"},
+  {page: "history", label: "版本历史", icon: "history"},
+  {page: "knowledge", label: "知识库", icon: "archive"},
+];
+const workspaceGroups = [
+  [
+    {page: "history", label: "章节版本"},
+    {page: "batch", label: "跨章修订"},
+  ],
+  [
+    {page: "knowledge", label: "知识文档"},
+    {page: "meta", label: "人物与规则"},
+    {page: "memory", label: "历史记忆"},
+  ],
+] satisfies {page: WorkspacePage; label: string}[][];
+
+const stageNames: Record<string, string> = {
+  plan: "正在规划",
+  write: "正在创作",
+  review: "正在审稿",
+  events: "正在提取状态",
+  audit: "正在核验",
+  graph: "正在提取图谱",
+  revision: "正在修订",
+};
+const modelPreference = "novel-runtime.preferred-model";
+function preferredModel() {
+  try {
+    return localStorage.getItem(modelPreference) ?? "";
+  } catch {
+    return "";
+  }
 }
-createRoot(document.getElementById("root")!).render(<App/>);
+
+function layoutWidth(key: string, fallback: number, min: number, max: number) {
+  try {
+    const width = Number(localStorage.getItem("novel-runtime." + key));
+    return width >= min && width <= max ? width : fallback;
+  } catch {
+    return fallback;
+  }
+}
+function App() {
+  const {confirmAction} = usePrompts();
+  const {theme, toggleTheme} = useTheme();
+  const [deskTab, setDeskTab] = useState<DeskTab>("assistant");
+  const [assistantMessage, setAssistantMessage] = useState("");
+  const [panelOpen, setPanelOpen] = useState(() => window.innerWidth > 960),
+    [shelfOpen, setShelfOpen] = useState(false),
+    [shelfCollapsed, setShelfCollapsed] = useState(false);
+  const [shelfWidth, setShelfWidth] = useState(() => layoutWidth("shelf", 236, 176, 360));
+  const [deskWidth, setDeskWidth] = useState(() => layoutWidth("desk", 360, 290, 560));
+  useEffect(() => {
+    try {
+      localStorage.setItem("novel-runtime.shelf", String(shelfWidth));
+      localStorage.setItem("novel-runtime.desk", String(deskWidth));
+    } catch {}
+  }, [shelfWidth, deskWidth]);
+  const [utility, setUtility] = useState<"project" | "settings" | null>(null);
+  const [restoreName, setRestoreName] = useState("");
+  const skipTarget = useRef<HTMLElement>(null);
+  const workspaceTarget = useRef<HTMLElement>(null);
+  const [route, setRoute] = useState<{page: WorkspacePage; chapter?: number}>({page: "manuscript"});
+  const [workspaceDirty, setWorkspaceDirty] = useState(false);
+  const manuscriptActive = route.page === "manuscript";
+  const studioView = studioViews.find((view) => view.id === route.page);
+  const workspaceGroup = workspaceGroups.find((group) => group.some((view) => view.page === route.page));
+  const activeNav = workspaceGroup?.[0]?.page ?? route.page;
+  const [guide, setGuide] = useState(false),
+    [focusMode, setFocusMode] = useState(false);
+  const [profile, setProfile] = useState<WorkflowChoice>("standard"),
+    [verifySemantics, setVerifySemantics] = useState(false),
+    [extractGraph, setExtractGraph] = useState(false),
+    [lengthMode, setLengthMode] = useState("auto"),
+    [minLength, setMinLength] = useState(200),
+    [maxLength, setMaxLength] = useState(600);
+  const [status, setStatus] = useState<Status | null>(null),
+    [models, setModels] = useState<{slug: string; name: string}[]>([]),
+    [model, setModel] = useState(preferredModel);
+  useEffect(() => {
+    if (!models.some((option) => option.slug === model)) return;
+    try {
+      localStorage.setItem(modelPreference, model);
+    } catch {}
+  }, [model, models]);
+  const [title, setTitle] = useState(""),
+    [body, setBody] = useState(""),
+    [goal, setGoal] = useState(""),
+    [query, setQuery] = useState(""),
+    [scene, setScene] = useState("daily"),
+    [extraScenes, setExtraScenes] = useState<Scene[]>([]);
+  const [docId, setDocId] = useState("world"),
+    [docTitle, setDocTitle] = useState("世界观"),
+    [docBody, setDocBody] = useState(""),
+    [required, setRequired] = useState(true),
+    [docMeta, setDocMeta] = useState<KnowledgeMeta>(defaultKnowledge),
+    [docDirty, setDocDirty] = useState(false);
+  const [configEdit, setConfigEdit] = useState<ProjectConfig | null>(null);
+  const [backfill, setBackfill] = useState<Candidate | null>(null);
+  const [chapterFilter, setChapterFilter] = useState(""),
+    [benchTask, setBenchTask] = useState("T01"),
+    [benchMode, setBenchMode] = useState("native"),
+    [benchResult, setBenchResult] = useState("");
+  const [projectName, setProjectName] = useState(""),
+    [contextPreview, setContextPreview] = useState<CompiledContext | null>(null),
+    [versions, setVersions] = useState<{id: number; candidate: Candidate; created: number}[] | null>(null),
+    [historical, setHistorical] = useState<{entity: string; field: string; value: string}[] | null>(null),
+    [historyAt, setHistoryAt] = useState(0),
+    [selection, setSelection] = useState(""),
+    [saved, setSaved] = useState("");
+  const chapterTitleRef = useRef<HTMLInputElement>(null);
+  const [formatToolbar, setFormatToolbar] = useState<HTMLDivElement | null>(null);
+  const [chapterEdits, setChapterEdits] = useState<Record<number, Chapter>>({});
+  const [historyEvidence, setHistoryEvidence] = useState<Candidate | null>(null);
+  const [feedback, setFeedback] = useState(""),
+    [stream, setStream] = useState(""),
+    [stage, setStage] = useState(""),
+    [branchName, setBranchName] = useState(""),
+    [forkAt, setForkAt] = useState(0),
+    [editingEvents, setEditingEvents] = useState(false);
+  const [result, setResult] = useState<Result | null>(null),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState(""),
+    [selected, setSelected] = useState<Chapter | null>(null);
+  async function load() {
+    const s = await api.status();
+    setStatus(s);
+    if (s.draft) {
+      setResult({
+        candidate: s.draft,
+        findings: s.findings,
+        review: s.draft.review ?? s.job?.review,
+        included: s.draft.included ?? s.job?.included,
+      });
+      setTitle(s.draft.chapter.title);
+      setBody(s.draft.chapter.body);
+    } else {
+      setTitle("第" + (s.chapters.length + 1) + "章");
+      setResult(null);
+      setBody("");
+    }
+    if (s.working && s.working.number === s.chapters.length + 1) {
+      setTitle(s.working.title);
+      setBody(s.working.body);
+      setSaved("已恢复工作副本");
+    } else setSaved("");
+    setDeskTab(s.draft ? "review" : "assistant");
+    setBackfill(null);
+    setContextPreview(null);
+    setVersions(null);
+    setHistorical(null);
+    setHistoryAt(s.chapters.length);
+    setSelection("");
+    setForkAt(s.chapters.length);
+    if (s.account) {
+      const m = await api.models();
+      setModels(m);
+      setModel((old) => (m.some((x) => x.slug === old) ? old : (m[0]?.slug ?? "")));
+    }
+  }
+  async function run(f: () => Promise<unknown>) {
+    setBusy(true);
+    setError("");
+    setStream("");
+    setStage("");
+    try {
+      await f();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      try {
+        setStatus(await api.status());
+      } catch {}
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+    void run(load);
+    return api.onProgress((type, data) => {
+      if (type === "stage") {
+        setStage(data);
+        if (data === "write") setStream("");
+      } else setStream((old) => old + data);
+    });
+  }, []);
+  const taskLength =
+    lengthMode === "custom"
+      ? {min: minLength, max: maxLength}
+      : lengthMode === "chapter" && status
+        ? {min: status.config.minChars, max: status.config.maxChars}
+        : lengthMode === "scene"
+          ? {min: 200, max: 600}
+          : lengthMode === "paragraph"
+            ? {min: 80, max: 300}
+            : undefined;
+  let lengthHint = "";
+  let lengthInvalid = false;
+  try {
+    if (status) {
+      const l = resolveTaskLength(goal, status.config, taskLength);
+      lengthHint = l.min + "–" + l.max + " 汉字";
+    }
+  } catch (e) {
+    lengthInvalid = true;
+    lengthHint = e instanceof Error ? e.message : String(e);
+  }
+  function apply(r: Result) {
+    showDesk("review");
+    setSaved("");
+    setSelection("");
+    setEditingEvents(false);
+    setResult(r);
+    setTitle(r.candidate.chapter.title);
+    setBody(r.candidate.chapter.body);
+    setSelected(null);
+  }
+  const dirty = !!result && (result.candidate.chapter.body !== body || result.candidate.chapter.title !== title);
+  const stale = !!result && result.candidate.expectedRevision !== status?.revision;
+  const scope = status ? status.project + "/" + status.branch + "/" + (status.chapters.length + 1) : "";
+  async function saveWorking() {
+    if (!status || selected || (!body && !dirty && !status.working) || (result && !dirty && saved !== "待保存"))
+      return;
+    await api.working({
+      project: status.project,
+      branch: status.branch,
+      number: status.chapters.length + 1,
+      title,
+      body,
+    });
+    setSaved("已自动保存");
+  }
+  useEffect(() => {
+    if (
+      !status ||
+      busy ||
+      selected ||
+      (!body && !dirty && !status.working) ||
+      (result && !dirty && saved !== "待保存")
+    )
+      return;
+    const t = setTimeout(() => {
+      void saveWorking().catch(() => setSaved("自动保存未完成，请稍后重试"));
+    }, 600);
+    return () => clearTimeout(t);
+  }, [scope, title, body, dirty, busy, selected]);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === "s") {
+        e.preventDefault();
+        if (manuscriptActive && !utility && !guide && !configEdit) saveActiveChapter();
+      } else if (k === "n" && !utility && !guide && !configEdit) {
+        e.preventDefault();
+        void newChapter();
+      } else if (k === "f" && !utility && !guide && !configEdit) {
+        e.preventDefault();
+        setFocusMode(false);
+        setShelfCollapsed(false);
+        setShelfOpen(true);
+        requestAnimationFrame(() =>
+          document.querySelector<HTMLInputElement>('input[aria-label="搜索章节"]')?.focus(),
+        );
+      } else if (k === "j" && e.shiftKey && !busy && !utility && !guide && !configEdit) {
+        e.preventDefault();
+        void openAssistant();
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [
+    busy,
+    selected,
+    route,
+    workspaceDirty,
+    utility,
+    guide,
+    configEdit,
+    scope,
+    title,
+    body,
+    dirty,
+    chapterEdits,
+    historyEvidence,
+    status?.revision,
+  ]);
+  async function switchTo(action: () => Promise<unknown>) {
+    if (
+      (docDirty || workspaceDirty || Object.keys(chapterEdits).length > 0) &&
+      !(await confirmAction("切换工程会放弃未保存的修改。继续吗？"))
+    )
+      return;
+    await saveWorking();
+    await action();
+    setSelected(null);
+    resetKnowledge("world", "世界观");
+    setChapterEdits({});
+    setHistoryEvidence(null);
+    setWorkspaceDirty(false);
+    await load();
+  }
+  function resetKnowledge(id = "", title = "") {
+    setDocId(id);
+    setDocTitle(title);
+    setDocBody("");
+    setDocMeta(defaultKnowledge);
+    setRequired(true);
+    setDocDirty(false);
+  }
+  async function readKnowledge(id: string) {
+    const doc = await api.readDocument(id);
+    setDocId(doc.id);
+    setDocTitle(doc.title);
+    setDocBody(doc.body);
+    setRequired(doc.required);
+    setDocMeta({status: doc.status, category: doc.category, effectiveChapter: doc.effectiveChapter});
+    setDocDirty(false);
+  }
+  const activeForeshadowing =
+    status?.latestEvents.filter((e) => e.kind === "foreshadowing" && e.value !== "resolved") ?? [];
+  async function changeWorkspace(page: WorkspacePage, chapter?: number) {
+    if (route.page === page && (chapter === undefined || route.chapter === chapter)) {
+      setShelfOpen(false);
+      setUtility(null);
+      return true;
+    }
+    if (
+      workspaceDirty &&
+      !(await confirmAction("离开此页会放弃未保存的修改。", {
+        title: "还有未保存的修改",
+        action: "放弃并离开",
+        destructive: true,
+      }))
+    )
+      return false;
+    setWorkspaceDirty(false);
+    setRoute({page, chapter});
+    setShelfOpen(false);
+    setFocusMode(false);
+    setUtility(null);
+    requestAnimationFrame(() => (page === "manuscript" ? skipTarget.current : workspaceTarget.current)?.focus());
+    return true;
+  }
+  function openWorkspace(page: WorkspacePage, chapter?: number) {
+    if (busy || !status) return;
+    const initialDocument =
+      page === "knowledge" && !docDirty && !docBody && docId
+        ? (status.documents.find((doc) => doc.id === docId) ?? status.documents[0])
+        : undefined;
+    if ((manuscriptActive && page !== "manuscript") || initialDocument) {
+      void run(async () => {
+        if (manuscriptActive) await saveWorking();
+        if (initialDocument) await readKnowledge(initialDocument.id);
+        await changeWorkspace(page, chapter);
+      });
+    } else changeWorkspace(page, chapter);
+  }
+  async function openDraft() {
+    if (busy || !(await changeWorkspace("manuscript"))) return false;
+    setSelected(null);
+    setSelection("");
+    setHistoryEvidence(null);
+    if (selected) setDeskTab(result ? "review" : "assistant");
+    return true;
+  }
+  async function openAssistant() {
+    if (!busy && (await changeWorkspace("manuscript"))) showDesk("assistant");
+  }
+  useEffect(() => {
+    setAssistantMessage("");
+    setChapterEdits({});
+    setHistoryEvidence(null);
+  }, [status?.project, status?.branch]);
+  function showDesk(tab: typeof deskTab) {
+    setDeskTab(tab);
+    setPanelOpen(true);
+    setShelfOpen(false);
+    setFocusMode(false);
+  }
+  const chapterNumber = selected?.number ?? (status?.chapters.length ?? 0) + 1;
+  const activeChapter: Chapter = selected
+    ? (chapterEdits[selected.number] ?? selected)
+    : {number: chapterNumber, title, body};
+  const chapterChanged = selected
+    ? activeChapter.title !== selected.title || activeChapter.body !== selected.body
+    : !!body.trim();
+  const allowSave =
+    !!status && !busy && chapterChanged && !!activeChapter.title.trim() && !!activeChapter.body.trim();
+  function updateChapter(change: Partial<Pick<Chapter, "title" | "body">>) {
+    if (selected) {
+      setChapterEdits((previous) => ({
+        ...previous,
+        [selected.number]: {...(previous[selected.number] ?? selected), ...change},
+      }));
+      setHistoryEvidence(null);
+    } else {
+      if (change.title !== undefined) setTitle(change.title);
+      if (change.body !== undefined) setBody(change.body);
+      setSaved("待保存");
+    }
+  }
+  function saveActiveChapter() {
+    if (!allowSave || !status) return;
+    const source = selected;
+    void run(async () => {
+      const matchingEvidence =
+        historyEvidence?.chapter.number === chapterNumber &&
+        historyEvidence.chapter.title === activeChapter.title &&
+        historyEvidence.chapter.body === activeChapter.body
+          ? historyEvidence
+          : undefined;
+      const chapter = await api.saveChapter({
+        ...activeChapter,
+        revision: status.revision,
+        approved: true,
+        evidence: matchingEvidence,
+      });
+      if (source) {
+        setStatus(await api.status());
+        setChapterEdits((previous) => {
+          const next = {...previous};
+          delete next[chapter.number];
+          return next;
+        });
+      } else await load();
+      setHistoryEvidence(null);
+      setSelection("");
+      setSelected(chapter);
+      setSaved("章节已保存");
+    });
+  }
+  async function openChapter(number: number, replacement?: Chapter) {
+    if (busy || !(await changeWorkspace("manuscript"))) return;
+    void run(async () => {
+      if (
+        replacement &&
+        chapterEdits[number] &&
+        !(await confirmAction("载入历史版本会替换这章未保存的修改。", {title: "载入历史版本", action: "载入版本"}))
+      )
+        return;
+      await saveWorking();
+      const chapter = await api.readChapter(number);
+      if (replacement) setChapterEdits((previous) => ({...previous, [number]: {...replacement, number}}));
+      setSelected(chapter);
+      setBackfill(null);
+      setHistoryEvidence(null);
+      setSelection("");
+    });
+  }
+  async function newChapter() {
+    if (!(await openDraft())) return;
+    requestAnimationFrame(() => {
+      chapterTitleRef.current?.focus();
+      chapterTitleRef.current?.select();
+    });
+  }
+
+  const visibleChapters =
+    status?.chapters.filter(
+      (c) =>
+        !chapterFilter ||
+        c.title.toLowerCase().includes(chapterFilter.toLowerCase()) ||
+        String(c.number) === chapterFilter,
+    ) ?? [];
+  const chars = (activeChapter.body.match(/\p{Script=Han}/gu) ?? []).length;
+  const progressLabel = stageNames[stage] ?? (stage || "正在处理");
+  const bookTitle = status?.config.title ?? "小说工作区";
+  const activeDraft = selected ? null : result;
+  const findingsCount = activeDraft?.findings.length ?? 0;
+  const eventCount = activeDraft?.candidate.events.length ?? 0;
+  const workspaceTitle = studioView?.label ?? (route.page === "knowledge" ? "知识库" : "Lab Runner");
+  const workspaceIcon: IconName = studioView?.icon ?? (route.page === "knowledge" ? "archive" : "flask");
+  const closeUtility = () => {
+    if (!busy) setUtility(null);
+  };
+
+  return (
+    <div
+      style={{"--shelf-user": shelfWidth + "px", "--desk-user": deskWidth + "px"} as React.CSSProperties}
+      className={
+        "appShell" +
+        (focusMode ? " isFocused" : "") +
+        (panelOpen ? " hasDesk" : "") +
+        (shelfOpen ? " hasShelf" : "") +
+        (shelfCollapsed ? " shelfCollapsed" : "") +
+        (manuscriptActive ? "" : " isWorkspace")
+      }
+    >
+      <a
+        className="skipLink"
+        href="#manuscript"
+        onClick={(e) => {
+          e.preventDefault();
+          (manuscriptActive ? skipTarget.current : workspaceTarget.current)?.focus();
+        }}
+      >
+        跳到主要内容
+      </a>
+      <header className="appHeader">
+        <div className="appIdentity">
+          <button
+            className="iconButton shelfToggle"
+            aria-label="切换章节目录"
+            title="切换章节目录"
+            aria-controls="novel-shelf"
+            aria-expanded={window.innerWidth <= 960 ? shelfOpen : !shelfCollapsed}
+            onClick={() => {
+              setFocusMode(false);
+              if (window.innerWidth <= 960) {
+                setShelfOpen((v) => !v);
+              } else {
+                setShelfCollapsed((v) => !v);
+              }
+            }}
+          >
+            <Icon name="sidebar" size={17} />
+          </button>
+          <span className="brandMark" aria-hidden="true">
+            <Icon name="book" size={14} />
+          </span>
+          <span className="brandName">Novel Runtime</span>
+          <span className="headerDivider" aria-hidden="true" />
+          <div className="appLocation">
+            <button
+              className="workspaceSwitch"
+              disabled={busy || !status}
+              onClick={() => setUtility("project")}
+              aria-label="管理小说与分支"
+              title="管理小说与分支"
+            >
+              <span className="locationTitle">{bookTitle}</span>
+              <span className="branchName">
+                <Icon name="branch" size={12} />
+                <span>{status?.branch ?? "main"}</span>
+              </span>
+              <Icon name="down" size={12} />
+            </button>
+            {status?.demo && <span className="demoStatus">{status.account}</span>}
+          </div>
+        </div>
+        <div className="appActions">
+          {manuscriptActive && (
+            <>
+              <button
+                className="quiet focusButton"
+                aria-label={focusMode ? "退出专注" : "专注模式"}
+                aria-pressed={focusMode}
+                onClick={() => setFocusMode((v) => !v)}
+              >
+                <Icon name="focus" size={15} />
+                <span>{focusMode ? "退出专注" : "专注模式"}</span>
+              </button>
+              <button
+                className="iconButton"
+                aria-label="切换写作侧栏"
+                title="切换写作侧栏"
+                aria-controls="writing-desk"
+                aria-expanded={panelOpen && !focusMode}
+                onClick={() => {
+                  setShelfOpen(false);
+                  if (focusMode) {
+                    setFocusMode(false);
+                    setPanelOpen(true);
+                  } else setPanelOpen((v) => !v);
+                }}
+              >
+                <Icon name="panel" size={17} />
+              </button>
+            </>
+          )}
+          <button
+            className="iconButton"
+            aria-label={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+            title={theme === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+            onClick={toggleTheme}
+          >
+            <Icon name={theme === "dark" ? "sun" : "moon"} size={17} />
+          </button>
+          <button
+            className="iconButton"
+            aria-label="设置"
+            title="设置"
+            disabled={busy}
+            onClick={() => setUtility("settings")}
+          >
+            <Icon name="settings" size={17} />
+          </button>
+          <UpdatePanel
+            api={api}
+            blocked={
+              busy ||
+              !status ||
+              docDirty ||
+              workspaceDirty ||
+              Object.keys(chapterEdits).length > 0 ||
+              !!(guide || utility || configEdit || backfill || editingEvents)
+            }
+            install={async () => {
+              if (
+                !status ||
+                busy ||
+                docDirty ||
+                workspaceDirty ||
+                Object.keys(chapterEdits).length > 0 ||
+                guide ||
+                utility ||
+                configEdit ||
+                backfill ||
+                editingEvents
+              )
+                throw Error("请先保存并关闭编辑面板");
+              setBusy(true);
+              try {
+                await saveWorking();
+                return await api.updateInstall({
+                  approved: true,
+                  project: status.project,
+                  branch: status.branch,
+                  revision: status.revision,
+                });
+              } finally {
+                setBusy(false);
+              }
+            }}
+          />
+        </div>
+      </header>
+
+      <aside className="activityRail" aria-label="主工作区导航">
+        <nav className="railNav" aria-label="创作导航">
+          {workspaces.map(({page, label, icon}) => (
+            <button
+              className={"railButton" + (activeNav === page ? " current" : "")}
+              key={page}
+              title={label}
+              aria-current={activeNav === page ? "page" : undefined}
+              disabled={busy || !status}
+              onClick={() => openWorkspace(page)}
+            >
+              <Icon name={icon} size={19} />
+              <span className="railLabel">{label}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="railFooter">
+          <button
+            className={"railButton" + (route.page === "lab" ? " current" : "")}
+            title="Lab Runner · 本地验收"
+            aria-current={route.page === "lab" ? "page" : undefined}
+            disabled={busy || !status}
+            onClick={() => openWorkspace("lab")}
+          >
+            <Icon name="flask" size={18} />
+            <span className="railLabel">Lab Runner · 本地验收</span>
+          </button>
+          <button
+            className="railButton"
+            title="使用指南 · 快捷键"
+            disabled={busy}
+            onClick={() => setGuide(true)}
+          >
+            <Icon name="help" size={18} />
+            <span className="railLabel">使用指南 · 快捷键</span>
+          </button>
+        </div>
+      </aside>
+
+      <aside className="shelf" id="novel-shelf" aria-label="小说导航">
+        <PanelResize side="left" width={shelfWidth} min={176} max={360} onResize={setShelfWidth} />
+        <div className="shelfScroll">
+          <section className="chapterShelf" aria-label="章节目录">
+            <div className="shelfHeading">
+              <h2>
+                章节目录
+                <span className="shelfCount">{status?.chapters.length ?? 0}</span>
+              </h2>
+              <button
+                className="iconButton"
+                aria-label="新建章节"
+                title="新建章节"
+                disabled={busy || !status}
+                onClick={() => void newChapter()}
+              >
+                <Icon name="plus" size={16} />
+              </button>
+            </div>
+            <label className="chapterSearch">
+              <Icon name="search" size={14} />
+              <input
+                aria-label="搜索章节"
+                placeholder="搜索章节…"
+                value={chapterFilter}
+                onChange={(e) => setChapterFilter(e.target.value)}
+              />
+            </label>
+            <div className="chapterList">
+              <button
+                className={"chapterRow" + (manuscriptActive && !selected ? " current" : "")}
+                aria-current={manuscriptActive && !selected ? "true" : undefined}
+                onClick={openDraft}
+              >
+                <Icon name="pen" size={14} />
+                <span>{title || "第" + ((status?.chapters.length ?? 0) + 1) + "章"}</span>
+                <span className="chapterBadge">草稿</span>
+              </button>
+              {visibleChapters.map((c) => (
+                <React.Fragment key={c.number}>
+                  {status?.volumes
+                    .filter((v) => v.startChapter === c.number)
+                    .map((v) => (
+                      <h3 className="volumeLabel" key={v.startChapter}>
+                        {v.title}
+                      </h3>
+                    ))}
+                  <button
+                    className={"chapterRow" + (manuscriptActive && selected?.number === c.number ? " current" : "")}
+                    aria-current={manuscriptActive && selected?.number === c.number ? "true" : undefined}
+                    disabled={busy}
+                    onClick={() => void openChapter(c.number)}
+                  >
+                    <Icon name="page" size={14} />
+                    <span>{chapterEdits[c.number]?.title ?? c.title}</span>
+                    {chapterEdits[c.number] && <span className="unsavedDot" aria-label="未保存" />}
+                  </button>
+                </React.Fragment>
+              ))}
+              {status && !visibleChapters.length && (
+                <p className="shelfEmpty">{chapterFilter ? "没有匹配的章节" : "提交的章节会出现在这里"}</p>
+              )}
+            </div>
+          </section>
+        </div>
+      </aside>
+
+      <main hidden={!manuscriptActive} className="manuscript" id="manuscript" tabIndex={-1} ref={skipTarget}>
+        <header className="documentHeader">
+          <div className="documentTrail">
+            <Icon name="page" size={16} />
+            <h1>稿件</h1>
+            <Icon name="chevron" size={12} />
+            <span className="chapterPill">第 {chapterNumber} 章</span>
+          </div>
+          <div className="documentFormatting" ref={setFormatToolbar} />
+          <div className="documentActions">
+            {busy && stage && (
+              <button className="quiet" onClick={() => api.cancel()}>
+                停止
+              </button>
+            )}
+            {selected && (
+              <button
+                className="quiet chapterVersions"
+                aria-label="版本"
+                title="版本"
+                disabled={busy}
+                onClick={() => openWorkspace("history", selected.number)}
+              >
+                <Icon name="history" size={16} />
+                <span>版本</span>
+              </button>
+            )}
+            <button className="primary saveChapter" disabled={!allowSave} onClick={saveActiveChapter}>
+              <Icon name="check" size={16} />
+              保存章节
+            </button>
+          </div>
+        </header>
+        <div className="manuscriptScroll">
+          {!!status?.historyReview.length && (
+            <div className="notice">
+              有 {status.historyReview.length} 章受之前的修改影响，等待复核。
+              <button disabled={busy} onClick={() => openWorkspace("history")}>
+                查看受影响章节
+              </button>
+            </div>
+          )}
+          {error && !utility && !configEdit && (
+            <p role="alert" className="error manuscriptAlert">
+              {error.replace(/^Error invoking remote method '[^']+': Error: /, "")}
+            </p>
+          )}
+          <article className="paper chapterPaper" aria-label="章节编辑">
+            <div className="paperIndex">
+              <span className="folioRule" />第 {chapterNumber} 章
+            </div>
+            <input
+              ref={chapterTitleRef}
+              disabled={busy}
+              aria-label="章节标题"
+              className="chapter-title"
+              value={activeChapter.title}
+              onChange={(event) => updateChapter({title: event.target.value})}
+            />
+            <ManuscriptEditor
+              key={scope + ":" + (selected?.number ?? "new")}
+              body={activeChapter.body}
+              disabled={busy}
+              toolbarHost={formatToolbar}
+              onChange={(text) => updateChapter({body: text})}
+              onSelection={setSelection}
+              stream={!selected && busy ? stream : ""}
+            />
+          </article>
+        </div>
+        <footer className="documentFooter">
+          <div className="documentStatus">
+            <span>{chars.toLocaleString()} 汉字</span>
+            <span className="saveState" role="status">
+              {busy ? (
+                <>
+                  <span className="statusDot" />
+                  {progressLabel}
+                </>
+              ) : selected ? (
+                chapterChanged ? (
+                  "有未保存的修改"
+                ) : (
+                  <>
+                    <Icon name="check" size={14} />
+                    已保存
+                  </>
+                )
+              ) : (
+                saved || "草稿"
+              )}
+            </span>
+          </div>
+          {!selected && (result || status?.job || body) && (
+            <button
+              className="quiet danger discardDraft"
+              disabled={busy}
+              onClick={() =>
+                run(async () => {
+                  if (
+                    !(await confirmAction("当前工作副本及创作任务将被清除。", {
+                      title: "放弃草稿",
+                      action: "放弃草稿",
+                      destructive: true,
+                    }))
+                  )
+                    return;
+                  await api.discard();
+                  await load();
+                })
+              }
+            >
+              放弃草稿
+            </button>
+          )}
+        </footer>
+      </main>
+
+      <aside hidden={!manuscriptActive} className="desk" id="writing-desk" aria-label="写作侧栏">
+        <PanelResize side="right" width={deskWidth} min={285} max={570} onResize={setDeskWidth} />
+        <div className="deskHeading">
+          <span className="deskMark">
+            <Icon
+              name={
+                deskTab === "assistant" || deskTab === "compose"
+                  ? "spark"
+                  : deskTab === "review"
+                    ? "check"
+                    : "archive"
+              }
+            />
+          </span>
+          <h2>写作助手</h2>
+          <button className="iconButton" aria-label="收起写作侧栏" onClick={() => setPanelOpen(false)}>
+            <Icon name="close" size={15} />
+          </button>
+        </div>
+        <nav className="deskTabs" aria-label="写作侧栏页面">
+          <button aria-pressed={deskTab === "assistant"} onClick={() => showDesk("assistant")}>
+            AI 助手
+          </button>
+          <button aria-pressed={deskTab === "compose"} disabled={!!selected} onClick={() => showDesk("compose")}>
+            生成
+          </button>
+          <button aria-pressed={deskTab === "review"} onClick={() => showDesk("review")}>
+            审阅{findingsCount + eventCount > 0 && <span>{findingsCount + eventCount}</span>}
+          </button>
+          <button aria-pressed={deskTab === "reference"} onClick={() => showDesk("reference")}>
+            资料
+          </button>
+        </nav>
+        <div className="deskScroll" data-mode={deskTab}>
+          {manuscriptActive && deskTab === "assistant" && status && (
+            <AuthorStudio
+              key={status.project + ":" + status.branch}
+              page="assistant"
+              api={api}
+              model={model}
+              busy={busy}
+              run={run}
+              assistant={{
+                models,
+                onModelChange: setModel,
+                message: assistantMessage,
+                onMessageChange: setAssistantMessage,
+                onConnect: () => setUtility("settings"),
+              }}
+              onChange={async () => {
+                setStatus(await api.status());
+              }}
+              onGoal={(text) => {
+                setSelected(null);
+                setGoal(text);
+                showDesk("compose");
+              }}
+            />
+          )}
+          <div hidden={deskTab !== "compose"} className="deskPage">
+            <section className="deskSection">
+              <h3>创作任务</h3>
+              <label>
+                写作目标
+                <textarea value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="本章目标及明确约束" />
+              </label>
+              <label>
+                检索线索
+                <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="相关人物、事件、伏笔（空格分隔）"
+                />
+              </label>
+              <div className="fieldGrid">
+                <label>
+                  模型
+                  <select disabled={busy} value={model} onChange={(e) => setModel(e.target.value)}>
+                    {!models.length && <option value="">未连接模型</option>}
+                    {models.map((m) => (
+                      <option key={m.slug} value={m.slug}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  场景
+                  <select
+                    disabled={busy}
+                    value={scene}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setScene(next);
+                      setExtraScenes((old) => old.filter((x) => x !== next));
+                    }}
+                  >
+                    {sceneTypes.map((s, i) => (
+                      <option key={s} value={s}>
+                        {
+                          [
+                            "日常",
+                            "战斗",
+                            "悬疑",
+                            "关系",
+                            "过渡",
+                            "智斗",
+                            "时间跳跃",
+                            "探索",
+                            "群像",
+                            "高潮",
+                            "结局",
+                            "卷结构",
+                            "中段节奏",
+                          ][i]
+                        }
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <div className="fieldGrid">
+                <label>
+                  执行模式
+                  <select
+                    disabled={busy}
+                    aria-label="执行模式"
+                    value={profile}
+                    onChange={(e) => setProfile(e.target.value as WorkflowChoice)}
+                  >
+                    <option value="quick">快速（2次）</option>
+                    <option value="standard">常规</option>
+                    <option value="deep">深度</option>
+                    <option value="auto">自动</option>
+                  </select>
+                </label>
+                <label>
+                  本次创作篇幅
+                  <select
+                    aria-label="本次创作篇幅"
+                    disabled={busy}
+                    value={lengthMode}
+                    onChange={(e) => setLengthMode(e.target.value)}
+                  >
+                    <option value="auto">自动</option>
+                    <option value="chapter">完整章节</option>
+                    <option value="scene">短场景</option>
+                    <option value="paragraph">过渡段落</option>
+                    <option value="custom">自定义</option>
+                  </select>
+                </label>
+              </div>
+              {lengthMode === "custom" && (
+                <div className="toolbar">
+                  <label>
+                    最少汉字
+                    <input
+                      type="number"
+                      min={1}
+                      max={20000}
+                      value={minLength}
+                      onChange={(e) => setMinLength(Number(e.target.value))}
+                    />
+                  </label>
+                  <label>
+                    最多汉字
+                    <input
+                      type="number"
+                      min={1}
+                      max={20000}
+                      value={maxLength}
+                      onChange={(e) => setMaxLength(Number(e.target.value))}
+                    />
+                  </label>
+                </div>
+              )}
+              <small className={lengthInvalid ? "error" : ""}>{lengthHint}</small>
+            </section>
+            <details className="deskOptions" open>
+              <summary>生成选项</summary>
+              <label className="checkRow">
+                <input
+                  type="checkbox"
+                  checked={verifySemantics}
+                  disabled={busy}
+                  onChange={(e) => setVerifySemantics(e.target.checked)}
+                />
+                双向证据核验（+1）
+              </label>
+              <label className="checkRow">
+                <input
+                  type="checkbox"
+                  checked={extractGraph}
+                  disabled={busy}
+                  onChange={(e) => setExtractGraph(e.target.checked)}
+                />
+                自动提取叙事图谱（+1）
+              </label>
+              <label>
+                附加戏型
+                <select
+                  aria-label="附加戏型"
+                  value=""
+                  disabled={busy || extraScenes.length >= 3}
+                  onChange={(e) => {
+                    const x = e.target.value as Scene;
+                    if (x && !extraScenes.includes(x) && x !== scene) setExtraScenes([...extraScenes, x]);
+                  }}
+                >
+                  <option value="">选择（最多3项）</option>
+                  {sceneTypes
+                    .filter((x) => x !== scene && !extraScenes.includes(x))
+                    .map((x) => (
+                      <option key={x} value={x}>
+                        {sceneLabels[x]}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <div className="scene-tags">
+                {extraScenes.map((x) => (
+                  <button key={x} onClick={() => setExtraScenes(extraScenes.filter((y) => y !== x))}>
+                    {sceneLabels[x]} ×
+                  </button>
+                ))}
+              </div>
+            </details>
+          </div>
+          <div hidden={deskTab !== "review"} className="deskPage">
+            <section className="deskSection">
+              <h3>AI 改写</h3>
+              <small>{selection ? "改写当前选中文字。" : "改写整章，或先在正文中选择片段。"}</small>
+              <label>
+                修改要求
+                <textarea
+                  placeholder="例如：压短对白，保留人物语气"
+                  value={feedback}
+                  disabled={busy}
+                  onChange={(event) => setFeedback(event.target.value)}
+                />
+              </label>
+              <button
+                className="primary"
+                disabled={
+                  busy ||
+                  !model ||
+                  !feedback.trim() ||
+                  !activeChapter.body.trim() ||
+                  (selection || activeChapter.body).length > 10000
+                }
+                onClick={() =>
+                  run(async () => {
+                    const next = await api.quickEdit({
+                      model,
+                      title: activeChapter.title,
+                      body: activeChapter.body,
+                      query,
+                      feedback,
+                      selection: selection || activeChapter.body,
+                    });
+                    updateChapter({body: next});
+                    setSelection("");
+                    setFeedback("");
+                  })
+                }
+              >
+                改写{selection ? "选中文字" : "本章"}
+              </button>
+              {(selection || activeChapter.body).length > 10000 && <small>请选择不超过 10000 字符的片段。</small>}
+            </section>
+            <section className="deskSection">
+              <h3>待确认状态变更</h3>
+              {!activeDraft && !backfill && !historyEvidence && <p className="muted">暂无状态提议。</p>}
+              {selected && (
+                <>
+                  <button
+                    disabled={busy || !model || !chapterChanged}
+                    onClick={() =>
+                      run(async () => {
+                        if (
+                          !status ||
+                          !(await confirmAction("用当前模型核对改动后的正文与状态记录。", {
+                            title: "重新核对状态",
+                            action: "开始核对",
+                          }))
+                        )
+                          return;
+                        const checked = await api.historyRevision({
+                          ...activeChapter,
+                          revision: status.revision,
+                          extract: true,
+                          model,
+                        });
+                        setHistoryEvidence(checked.candidate);
+                      })
+                    }
+                  >
+                    重新核对状态
+                  </button>
+                  {historyEvidence && <small>已核对 {historyEvidence.events.length} 项。保存章节时应用。</small>}
+                  {!chapterChanged && (
+                    <button
+                      disabled={busy || !model}
+                      onClick={() =>
+                        run(async () => {
+                          if (await confirmAction("为已保存的章节提取状态记录。"))
+                            setBackfill(await api.backfill({number: selected.number, model}));
+                        })
+                      }
+                    >
+                      提取历史状态
+                    </button>
+                  )}
+                </>
+              )}
+              {!selected && !activeDraft && !!body.trim() && (
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    run(async () => {
+                      apply(await api.manual({title, body}));
+                      setStatus(await api.status());
+                      setEditingEvents(true);
+                    })
+                  }
+                >
+                  添加状态记录
+                </button>
+              )}
+              {backfill && (
+                <section>
+                  <p>
+                    历史章 {backfill.chapter.number} · {backfill.events.length} 项提议
+                  </p>
+                  {backfill.events.map((e) => (
+                    <div key={e.id} className="event">
+                      <b>
+                        {e.entityId} · {e.field}
+                      </b>
+                      <p>{e.value}</p>
+                      <small>{e.source.quote}</small>
+                      <button
+                        disabled={busy}
+                        onClick={() =>
+                          setBackfill({...backfill, events: backfill.events.filter((x) => x.id !== e.id)})
+                        }
+                      >
+                        移除此项
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    disabled={busy || !backfill.events.length}
+                    onClick={() =>
+                      run(async () => {
+                        if (!(await confirmAction("确认回填这些状态？将重新验证后续历史。"))) return;
+                        await api.backfillCommit({candidate: backfill, approved: true});
+                        setBackfill(null);
+                        setStatus(await api.status());
+                      })
+                    }
+                  >
+                    确认历史回填
+                  </button>
+                  <button onClick={() => setBackfill(null)}>放弃回填</button>
+                </section>
+              )}
+              {activeDraft && (
+                <button
+                  disabled={busy}
+                  onClick={() => {
+                    setEditingEvents(true);
+                  }}
+                >
+                  编辑状态变更
+                </button>
+              )}
+              {editingEvents && activeDraft && (
+                <EventEditor
+                  events={activeDraft.candidate.events}
+                  chapter={activeDraft.candidate.chapter.number}
+                  body={body}
+                  busy={busy}
+                  onClose={() => setEditingEvents(false)}
+                  onSave={(events) =>
+                    run(async () => {
+                      const updated = await api.events({events, title, body});
+                      setResult((old) => ({...updated, review: old?.review, included: old?.included}));
+                      setEditingEvents(false);
+                    })
+                  }
+                />
+              )}
+              {activeDraft && !dirty && !stale && (
+                <details>
+                  <summary>本章叙事图谱（可选）</summary>
+                  <p>从验收稿提取时间、位置、因果与获知信息，逐项核对。新增图谱会和正式正文一起提交。</p>
+                  <button
+                    disabled={busy || !model}
+                    onClick={() =>
+                      run(async () => {
+                        if (!(await confirmAction("执行一次额外模型提取？"))) return;
+                        const r = await api.draftGraph({model});
+                        setResult(r);
+                      })
+                    }
+                  >
+                    提取本章叙事图谱
+                  </button>
+                  {activeDraft.candidate.graph && (
+                    <>
+                      <pre className="preview">{JSON.stringify(activeDraft.candidate.graph, null, 2)}</pre>
+                      <button
+                        disabled={busy}
+                        onClick={() => run(async () => setResult(await api.draftGraph({remove: true})))}
+                      >
+                        移除本章图谱提案
+                      </button>
+                    </>
+                  )}
+                </details>
+              )}
+              {activeDraft?.candidate.events.map((e) => (
+                <div key={e.id} className="event">
+                  <b>
+                    {e.entityId} · {e.field}
+                  </b>
+                  <p>{e.value}</p>
+                  <small>“{e.source.quote}”</small>
+                </div>
+              ))}
+            </section>
+            <section className="deskSection">
+              <h3>文学审稿</h3>
+              {activeDraft?.candidate.report?.structured ? (
+                activeDraft.candidate.report.issues.length ? (
+                  activeDraft.candidate.report.issues.map((x, i) => (
+                    <div className="event" key={i}>
+                      <b>
+                        {x.category} · {x.severity}
+                      </b>
+                      <p>{x.explanation}</p>
+                      <small>{x.quote}</small>
+                      <p>{x.instruction}</p>
+                    </div>
+                  ))
+                ) : (
+                  <p>未发现有证据的审稿问题。</p>
+                )
+              ) : (
+                <pre>{activeDraft?.review ?? "暂无审稿"}</pre>
+              )}
+            </section>
+            <section className="deskSection">
+              <h3>一致性检查</h3>
+              {activeDraft && !dirty && !stale && (
+                <>
+                  <button
+                    disabled={busy || !model}
+                    onClick={() =>
+                      run(async () => {
+                        if (await confirmAction("使用一次额外模型请求核验双向证据？"))
+                          setResult(await api.semanticAudit({model, query, goal}));
+                      })
+                    }
+                  >
+                    语义一致性核验
+                  </button>
+                  {activeDraft.candidate.semanticAudit && (
+                    <section>
+                      <small>
+                        核验资料 {activeDraft.candidate.semanticAudit.checkedReferences} 项，过滤无效提议{" "}
+                        {activeDraft.candidate.semanticAudit.rejected} 项；以下均为待作者判断的模型提议。
+                      </small>
+                      {activeDraft.candidate.semanticAudit.conflicts.map((x, i) => (
+                        <div className="event" key={i}>
+                          <b>{x.category}</b>
+                          <p>{x.explanation}</p>
+                          <small>正文：{x.quote}</small>
+                          <p>
+                            {x.referenceId}：{x.referenceQuote}
+                          </p>
+                        </div>
+                      ))}
+                    </section>
+                  )}
+                </>
+              )}
+              {activeDraft?.findings.map((f, i) => (
+                <p className={f.severity === "error" ? "error" : ""} key={i}>
+                  {f.severity}: {f.message}
+                </p>
+              ))}
+            </section>
+          </div>
+          <div hidden={deskTab !== "reference"} className="deskPage">
+            <section className="deskSection">
+              <h3>检索上下文</h3>
+              {status?.embedding && (
+                <>
+                  <small>
+                    本地向量索引 {status.embedding.indexed}/{status.embedding.total}
+                  </small>
+                  <button
+                    disabled={busy}
+                    onClick={() =>
+                      run(async () => {
+                        if (!(await confirmAction("使用本机 Ollama 服务处理小说分块？请确认模型在本地运行。")))
+                          return;
+                        await api.embed();
+                        setStatus(await api.status());
+                      })
+                    }
+                  >
+                    建立/补全向量索引
+                  </button>
+                </>
+              )}
+              <button
+                disabled={busy}
+                onClick={() =>
+                  run(async () =>
+                    setContextPreview(
+                      await api.inspect({
+                        query,
+                        goal,
+                        profile,
+                        length: taskLength,
+                        scenes: [scene, ...extraScenes],
+                      }),
+                    ),
+                  )
+                }
+              >
+                预览检索
+              </button>
+              <small>
+                {result?.candidate.estimatedTokens ?? contextPreview?.estimatedTokens ?? 0} 估算
+                Tokens（仅知识上下文）
+              </small>
+              {(contextPreview?.trace ?? result?.candidate.trace)?.slice(0, 100).map((x) => (
+                <details key={x.id}>
+                  <summary>
+                    {x.included ? "✓" : "–"} {x.source}
+                  </summary>
+                  <small>
+                    {x.layer} · {x.chars} 字符 · {x.reason.join(" / ")}
+                  </small>
+                </details>
+              ))}
+              {contextPreview && (
+                <details>
+                  <summary>完整预览</summary>
+                  <pre className="preview">{contextPreview.text}</pre>
+                </details>
+              )}
+              {!result?.candidate.trace && !contextPreview && result?.included?.map((x) => <p key={x}>{x}</p>)}
+            </section>
+            <section className="deskSection">
+              <h3>叙事状态</h3>
+              <label>
+                历史章{" "}
+                <input
+                  type="number"
+                  min="0"
+                  max={status?.chapters.length ?? 0}
+                  value={historyAt}
+                  onChange={(e) => setHistoryAt(Number(e.target.value))}
+                />
+              </label>
+              <button disabled={busy} onClick={() => run(async () => setHistorical(await api.history(historyAt)))}>
+                查询历史状态
+              </button>
+              {historical?.map((e, i) => (
+                <p key={i}>
+                  {e.entity} · {e.field}: {e.value}
+                </p>
+              ))}
+              <details>
+                <summary>未回收伏笔 ({activeForeshadowing.length})</summary>
+                {activeForeshadowing.map((e) => (
+                  <p key={e.id}>
+                    {e.entityId} · {e.field} · 第{e.chapter}章
+                  </p>
+                ))}
+              </details>
+            </section>
+            <section className="deskSection">
+              <h3>稿件历史</h3>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  run(async () =>
+                    setVersions(await api.versions(selected?.number ?? (status?.chapters.length ?? 0) + 1)),
+                  )
+                }
+              >
+                查看版本
+              </button>
+              {versions?.map((v) => (
+                <details key={v.id}>
+                  <summary>
+                    {new Date(v.created).toLocaleString()} · {v.candidate.chapter.body.length} 字符
+                  </summary>
+                  <div className="preview diff">
+                    {diffLines(v.candidate.chapter.body, selected?.body ?? body).map((line, i) => (
+                      <div key={i} className={line.kind}>
+                        {line.kind === "add" ? "+ " : line.kind === "remove" ? "− " : "  "}
+                        {line.text || " "}
+                      </div>
+                    ))}
+                  </div>
+                  {!selected && (
+                    <button
+                      disabled={busy}
+                      onClick={() => {
+                        setBody(v.candidate.chapter.body);
+                        setTitle(v.candidate.chapter.title);
+                        setSaved("待保存");
+                      }}
+                    >
+                      恢复到工作副本（需重新验收）
+                    </button>
+                  )}
+                </details>
+              ))}
+            </section>
+            <section className="deskSection">
+              <h3>模型实际用量</h3>
+              {status?.usage.map((u, i) => (
+                <p key={i}>
+                  {u.stage}: {u.input} 入 / {u.output} 出 ({u.calls} 次)
+                </p>
+              ))}
+              <small>仅记录服务端返回的用量，非订阅余额。</small>
+            </section>
+          </div>
+        </div>
+        {deskTab === "compose" && !selected && (
+          <div className="deskRun">
+            <small>
+              最多{" "}
+              {callCeiling(
+                chooseProfile(profile, [scene as Scene, ...extraScenes]),
+                status?.config.autoRevision ?? 0,
+              ) +
+                Number(verifySemantics) +
+                Number(extractGraph)}{" "}
+              次模型请求
+            </small>
+            <button
+              className="primary generateButton"
+              disabled={
+                busy || lengthInvalid || !model || !goal.trim() || !!result || !!status?.historyReview.length
+              }
+              onClick={() =>
+                run(async () => {
+                  if (body.trim() && !(await confirmAction("生成会替换工作副本，确定继续？"))) return;
+                  await saveWorking();
+                  apply(
+                    await api.generate({
+                      model,
+                      goal,
+                      query,
+                      scene,
+                      extraScenes,
+                      title,
+                      profile,
+                      verifySemantics,
+                      extractGraph,
+                      length: taskLength,
+                    }),
+                  );
+                  setStatus(await api.status());
+                })
+              }
+            >
+              <Icon name="spark" />
+              规划并创作
+            </button>
+            {status?.job && ["pending", "running", "failed"].includes(status.job.status) && (
+              <button
+                disabled={busy || !status.account}
+                onClick={() =>
+                  run(async () => {
+                    apply(await api.resume());
+                    setStatus(await api.status());
+                  })
+                }
+              >
+                恢复任务（{status.job.stages.join(" → ")}）
+              </button>
+            )}
+            {status?.job?.recoverable && (
+              <button
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    if (
+                      !(await confirmAction(
+                        "结束原任务并取回已生成正文为工作副本？未完成审稿与事件提取，不会进入正式历史。",
+                      ))
+                    )
+                      return;
+                    await api.recover();
+                    await load();
+                  })
+                }
+              >
+                取回已生成正文
+              </button>
+            )}
+          </div>
+        )}
+      </aside>
+
+      {!manuscriptActive && (
+        <main
+          className="workspaceMain"
+          data-page={route.page}
+          aria-labelledby="workspace-title"
+          tabIndex={-1}
+          ref={workspaceTarget}
+        >
+          <header className="workspaceHeader">
+            <div className="workspaceTitle">
+              <span className="workspaceIcon">
+                <Icon name={workspaceIcon} size={23} />
+              </span>
+              <div>
+                <h1 id="workspace-title">{workspaceTitle}</h1>
+                <p>
+                  {studioView?.detail ??
+                    (route.page === "knowledge"
+                      ? "管理世界观、人物设定和创作资料"
+                      : "运行本地回归、模型连通性与写作对照")}
+                </p>
+              </div>
+            </div>
+            <div className="toolbar workspaceActions">
+              {busy && <button onClick={() => api.cancel()}>停止任务</button>}
+              <button className="quiet" disabled={busy} onClick={() => void changeWorkspace("manuscript")}>
+                返回稿件
+              </button>
+            </div>
+          </header>
+          {workspaceGroup && (
+            <nav className="workspaceTabs" aria-label={workspaceGroup[0]?.label}>
+              {workspaceGroup.map((view) => (
+                <button
+                  key={view.page}
+                  aria-current={route.page === view.page ? "page" : undefined}
+                  disabled={busy}
+                  onClick={() => openWorkspace(view.page)}
+                >
+                  {view.label}
+                </button>
+              ))}
+            </nav>
+          )}
+          {error && !utility && !configEdit && (
+            <p className="error workspaceError" role="alert">
+              {error}
+            </p>
+          )}
+          {studioView && (
+            <AuthorStudio
+              key={[status?.project, status?.branch, route.page, route.chapter].join(":")}
+              api={api}
+              model={model}
+              busy={busy}
+              run={run}
+              page={studioView.id}
+              initialChapter={route.chapter}
+              onDirtyChange={setWorkspaceDirty}
+              onOpenChapter={(number, replacement) => void openChapter(number, replacement)}
+              onChange={async () => {
+                setStatus(await api.status());
+                if (selected) setSelected(await api.readChapter(selected.number));
+              }}
+              onGoal={async (g) => {
+                if (await changeWorkspace("manuscript")) {
+                  setGoal(g);
+                  setSelected(null);
+                  showDesk("compose");
+                }
+              }}
+            />
+          )}
+          {route.page === "lab" && (
+            <LabPanel
+              api={api}
+              model={model}
+              demo={!!status?.demo}
+              hasSkill={!!status?.skill.includes("A")}
+              embeddingModel={status?.config.embeddingModel}
+              busy={busy}
+              run={run}
+              stage={stage}
+            />
+          )}
+          {route.page === "knowledge" && (
+            <div className="knowledgeLayout">
+              <aside aria-label="知识文档">
+                <h3>知识文档</h3>
+                <button
+                  disabled={busy}
+                  onClick={async () => {
+                    if (docDirty && !(await confirmAction("放弃未保存的知识库输入？"))) return;
+                    resetKnowledge();
+                  }}
+                >
+                  <Icon name="plus" size={16} />
+                  新建文档
+                </button>
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    run(async () => {
+                      await api.importDocuments();
+                      setStatus(await api.status());
+                    })
+                  }
+                >
+                  导入 Markdown / TXT
+                </button>
+                {!status?.documents.length && <p className="muted">导入设定，或在此新建一份文档。</p>}
+                {status?.documents.map((d) => (
+                  <button
+                    className="documentLink"
+                    key={d.id}
+                    aria-current={docId === d.id ? "true" : undefined}
+                    disabled={busy}
+                    onClick={() =>
+                      run(async () => {
+                        if (docDirty && !(await confirmAction("打开文档并放弃未保存的修改？"))) return;
+                        await readKnowledge(d.id);
+                      })
+                    }
+                  >
+                    {d.title} · {d.status}
+                  </button>
+                ))}
+              </aside>
+              <section className="knowledgeEditor" aria-label="文档编辑">
+                <div className="knowledgeEditorHeading">
+                  <h2>{docTitle || "新知识文档"}</h2>
+                  <small>{docDirty ? "未保存" : docBody ? "已载入" : "待录入"}</small>
+                </div>
+                <div className="formGrid">
+                  <label>
+                    文档 ID
+                    <input
+                      value={docId}
+                      onChange={(e) => {
+                        setDocId(e.target.value);
+                        setDocDirty(true);
+                      }}
+                      placeholder="文档 ID"
+                    />
+                  </label>
+                  <label>
+                    文档标题
+                    <input
+                      value={docTitle}
+                      onChange={(e) => {
+                        setDocTitle(e.target.value);
+                        setDocDirty(true);
+                      }}
+                      placeholder="标题"
+                    />
+                  </label>
+                  <label className="fullField">
+                    正文
+                    <textarea
+                      value={docBody}
+                      onChange={(e) => {
+                        setDocBody(e.target.value);
+                        setDocDirty(true);
+                      }}
+                      placeholder="粘贴设定、人物、伏笔等"
+                    />
+                  </label>
+                  <label>
+                    知识状态
+                    <select
+                      aria-label="知识状态"
+                      value={docMeta.status}
+                      onChange={(e) => {
+                        setDocMeta({...docMeta, status: e.target.value as KnowledgeMeta["status"]});
+                        setDocDirty(true);
+                      }}
+                    >
+                      {knowledgeStatuses.map((x, i) => (
+                        <option key={x} value={x}>
+                          {["正式设定", "未来规划", "待定方案", "已废弃"][i]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    类别
+                    <select
+                      aria-label="知识类别"
+                      value={docMeta.category}
+                      onChange={(e) => {
+                        setDocMeta({...docMeta, category: e.target.value as KnowledgeMeta["category"]});
+                        setDocDirty(true);
+                      }}
+                    >
+                      {knowledgeCategories.map((x, i) => (
+                        <option key={x} value={x}>
+                          {["创作纲领", "世界观", "人物", "大纲", "伏笔", "语言风格", "笔记"][i]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    正式生效章{" "}
+                    <input
+                      type="number"
+                      min="0"
+                      value={docMeta.effectiveChapter}
+                      onChange={(e) => {
+                        setDocMeta({...docMeta, effectiveChapter: Number(e.target.value)});
+                        setDocDirty(true);
+                      }}
+                    />
+                  </label>
+                  <label className="checkRow">
+                    <input
+                      type="checkbox"
+                      checked={required}
+                      onChange={(e) => {
+                        setRequired(e.target.checked);
+                        setDocDirty(true);
+                      }}
+                    />{" "}
+                    必须加载
+                  </label>
+                  <div className="dialogActions fullField">
+                    <button
+                      className="primary"
+                      disabled={busy || !docDirty || !docId.trim() || !docTitle.trim() || !docBody.trim()}
+                      onClick={() =>
+                        run(async () => {
+                          await api.document({id: docId, title: docTitle, body: docBody, required, meta: docMeta});
+                          setDocDirty(false);
+                          setStatus(await api.status());
+                        })
+                      }
+                    >
+                      保存知识
+                    </button>
+                    {docDirty && (
+                      <button
+                        disabled={busy}
+                        onClick={() =>
+                          run(async () => {
+                            if (!(await confirmAction("放弃未保存的知识库输入？"))) return;
+                            if (status?.documents.some((doc) => doc.id === docId)) await readKnowledge(docId);
+                            else resetKnowledge();
+                          })
+                        }
+                      >
+                        放弃未保存的知识库输入
+                      </button>
+                    )}
+                    <button
+                      className="danger"
+                      disabled={busy || !status?.documents.some((d) => d.id === docId)}
+                      onClick={() =>
+                        run(async () => {
+                          if (await confirmAction("删除此知识文档？")) {
+                            await api.deleteDocument(docId);
+                            resetKnowledge();
+                            setStatus(await api.status());
+                          }
+                        })
+                      }
+                    >
+                      删除所选知识
+                    </button>
+                  </div>
+                </div>
+              </section>
+            </div>
+          )}
+        </main>
+      )}
+
+      {utility === "project" && (
+        <Dialog label="小说与分支" className="managementDialog" onClose={closeUtility}>
+          <DialogHeader title="小说与分支" detail={bookTitle} onClose={closeUtility} closeDisabled={busy} />
+          {error && (
+            <p className="error dialogError" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="managementGrid">
+            <section>
+              <h3>小说工程</h3>
+              <select
+                aria-label="当前小说"
+                value={status?.project ?? "legacy"}
+                disabled={busy}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  void run(() => switchTo(() => api.project({id})));
+                }}
+              >
+                {status?.projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.title}
+                  </option>
+                ))}
+              </select>
+              <label>
+                新小说书名
+                <input
+                  placeholder="新小说书名"
+                  value={projectName}
+                  onChange={(e) => setProjectName(e.target.value)}
+                />
+              </label>
+              <button
+                className="primary"
+                disabled={busy || !projectName.trim()}
+                onClick={() =>
+                  run(async () => {
+                    await switchTo(() => api.project({create: true, title: projectName}));
+                    setProjectName("");
+                  })
+                }
+              >
+                创建小说
+              </button>
+            </section>
+            <section>
+              <h3>剧情分支</h3>
+              <select
+                aria-label="当前分支"
+                value={status?.branch ?? "main"}
+                disabled={busy}
+                onChange={(e) => {
+                  const name = e.target.value;
+                  void run(() => switchTo(() => api.branch({name})));
+                }}
+              >
+                {status?.branches.map((b) => (
+                  <option key={b}>{b}</option>
+                ))}
+              </select>
+              <label>
+                新分支名
+                <input placeholder="新分支名" value={branchName} onChange={(e) => setBranchName(e.target.value)} />
+              </label>
+              <label>
+                从第{" "}
+                <input
+                  type="number"
+                  min={0}
+                  max={status?.chapters.length ?? 0}
+                  value={forkAt}
+                  onChange={(e) => setForkAt(Number(e.target.value))}
+                />{" "}
+                章分支
+              </label>
+              <button
+                disabled={busy || !branchName.trim()}
+                onClick={() =>
+                  run(async () => {
+                    if (!(await confirmAction("新分支将继承指定章节及当前知识文档，请检查其中是否包含后续剧情。")))
+                      return;
+                    await switchTo(() => api.branch({name: branchName, fork: true, through: forkAt}));
+                    setBranchName("");
+                  })
+                }
+              >
+                创建分支
+              </button>
+            </section>
+            <section>
+              <h3>项目配置</h3>
+              {status && (
+                <button
+                  disabled={busy}
+                  onClick={() => {
+                    setUtility(null);
+                    setConfigEdit({...status.config});
+                  }}
+                >
+                  书名与篇幅设置
+                </button>
+              )}
+              <button disabled={busy} onClick={() => openWorkspace("meta")}>
+                分卷设置
+              </button>
+              <button
+                disabled={busy || !!result || !!body}
+                onClick={() =>
+                  run(async () => {
+                    await api.importChapters();
+                    await load();
+                  })
+                }
+              >
+                批量导入已有章节
+              </button>
+              {body && <small>请先处理当前草稿，再批量导入章节。</small>}
+            </section>
+            <section>
+              <h3>导出、备份与恢复</h3>
+              <button disabled={busy} onClick={() => run(() => api.export())}>
+                导出 Markdown
+              </button>
+              <button disabled={busy} onClick={() => run(() => api.backup())}>
+                备份正式项目 JSON
+              </button>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    await saveWorking();
+                    await api.archive();
+                  })
+                }
+              >
+                备份完整分支档案
+              </button>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    await saveWorking();
+                    await api.bookArchive();
+                  })
+                }
+              >
+                备份整本小说（所有分支）
+              </button>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    await saveWorking();
+                    if (
+                      Object.keys(chapterEdits).length &&
+                      !(await confirmAction("打开恢复工程会离开当前未保存章节。"))
+                    )
+                      return;
+                    if (await api.bookRestore()) {
+                      setSelected(null);
+                      await load();
+                    }
+                  })
+                }
+              >
+                恢复整本小说为新工程
+              </button>
+              <label>
+                恢复用的新分支名
+                <input value={restoreName} onChange={(e) => setRestoreName(e.target.value)} />
+              </label>
+              <button
+                disabled={busy || !restoreName.trim()}
+                onClick={() =>
+                  run(async () => {
+                    await saveWorking();
+                    if (
+                      Object.keys(chapterEdits).length &&
+                      !(await confirmAction("切换到恢复分支会离开当前未保存章节。"))
+                    )
+                      return;
+                    if (await api.restore({name: restoreName})) {
+                      setSelected(null);
+                      setRestoreName("");
+                      await load();
+                    }
+                  })
+                }
+              >
+                恢复备份至新分支
+              </button>
+            </section>
+          </div>
+        </Dialog>
+      )}
+
+      {utility === "settings" && (
+        <Dialog label="设置" className="managementDialog" onClose={closeUtility}>
+          <DialogHeader title="设置" onClose={closeUtility} closeDisabled={busy} />
+          {error && (
+            <p className="error dialogError" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="managementGrid settingsGrid">
+            <section>
+              <h3>模型账户</h3>
+              <p className="muted">{status?.account ?? "未连接 ChatGPT"}</p>
+              {!status?.demo && !!status?.accounts.length && (
+                <select
+                  aria-label="ChatGPT 账户"
+                  disabled={busy}
+                  value={status.activeAccount ?? ""}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    void run(async () => {
+                      await saveWorking();
+                      await api.selectAccount(id);
+                      await load();
+                    });
+                  }}
+                >
+                  <option value="" disabled>
+                    选择账户
+                  </option>
+                  {status.accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.label}
+                      {a.connected ? "" : "（需授权）"}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {!status?.demo && (
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    run(async () => {
+                      if (
+                        !(await confirmAction(
+                          "连接后，仅在主动创作或审稿时向 OpenAI 发送所需的小说片段和指令。凭据只保存在本机加密存储。",
+                        ))
+                      )
+                        return;
+                      await saveWorking();
+                      await api.login();
+                      await load();
+                    })
+                  }
+                >
+                  Continue with ChatGPT
+                </button>
+              )}
+              <button disabled={busy} onClick={() => run(() => api.usage())}>
+                使用额度
+              </button>
+              {status?.account && !status.demo && (
+                <>
+                  <button
+                    disabled={busy}
+                    onClick={() =>
+                      run(async () => {
+                        if (!(await confirmAction("添加另一个独立的 ChatGPT 账户？不会自动切换账户以规避额度。")))
+                          return;
+                        await saveWorking();
+                        await api.login({newAccount: true});
+                        await load();
+                      })
+                    }
+                  >
+                    添加账户
+                  </button>
+                  <button
+                    disabled={busy}
+                    onClick={() =>
+                      run(async () => {
+                        await saveWorking();
+                        const r = await api.forget();
+                        setModels([]);
+                        setModel("");
+                        await load();
+                        if (!r.revoked)
+                          setError("已退出本地账户，未确认服务器撤销。请前往 ChatGPT 设置 → 用量断开连接。");
+                      })
+                    }
+                  >
+                    退出账户
+                  </button>
+                </>
+              )}
+            </section>
+            <section>
+              <h3>写作 Skill</h3>
+              <p className="muted">
+                {status?.skill.length ? "已启用模块 " + status.skill.join("、") : "尚未导入写作 Skill"}
+              </p>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    await api.skill({strict: false});
+                    setStatus(await api.status());
+                  })
+                }
+              >
+                导入 Skill（轻介入）
+              </button>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    await api.skill({strict: true});
+                    setStatus(await api.status());
+                  })
+                }
+              >
+                导入 Skill（严格语言基线）
+              </button>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    await api.deepReference();
+                    setStatus(await api.status());
+                  })
+                }
+              >
+                选择一篇深读参考
+              </button>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    await api.clearDeep();
+                    setStatus(await api.status());
+                  })
+                }
+              >
+                移除深读参考
+              </button>
+            </section>
+            <section>
+              <h3>独立匿名测试</h3>
+              <label>
+                命题
+                <select aria-label="基准命题" value={benchTask} onChange={(e) => setBenchTask(e.target.value)}>
+                  <option value="T01">最后一班渡船</option>
+                  <option value="T02">第十七张照片</option>
+                  <option value="T03">钟楼之下</option>
+                </select>
+              </label>
+              <label>
+                实验组
+                <select aria-label="基准实验组" value={benchMode} onChange={(e) => setBenchMode(e.target.value)}>
+                  <option value="native">原生（1次）</option>
+                  <option value="full">完整规则注入（1次）</option>
+                  <option value="adaptive">分阶段介入（最多4次）</option>
+                </select>
+              </label>
+              <button
+                disabled={busy || !model}
+                onClick={() =>
+                  run(async () => {
+                    const r = await api.benchmark({model, task: benchTask, mode: benchMode});
+                    if (r) setBenchResult(r.path);
+                  })
+                }
+              >
+                执行独立测试
+              </button>
+              <small>{benchResult || "只将匿名正文交给评审；private 目录保存映射和中间结果。"}</small>
+            </section>
+          </div>
+        </Dialog>
+      )}
+
+      {guide && (
+        <Dialog label="使用指南" className="guideDialog" onClose={() => setGuide(false)}>
+          <DialogHeader title="使用指南" onClose={() => setGuide(false)} />
+          <div className="guideContent">
+            <ol>
+              <li>从小说菜单创建工程，或导入已有章节和设定。</li>
+              <li>在稿件页手写，或在写作侧栏填写目标并生成草稿。</li>
+              <li>审阅正文和状态提议，确认后提交为正式章节。</li>
+            </ol>
+            <h3>快捷键</h3>
+            <dl>
+              <dt>保存工作副本</dt>
+              <dd>
+                <kbd>Ctrl / ⌘</kbd> + <kbd>S</kbd>
+              </dd>
+              <dt>搜索章节</dt>
+              <dd>
+                <kbd>Ctrl / ⌘</kbd> + <kbd>F</kbd>
+              </dd>
+              <dt>打开 AI 助手</dt>
+              <dd>
+                <kbd>Ctrl / ⌘</kbd> + <kbd>Shift</kbd> + <kbd>J</kbd>
+              </dd>
+              <dt>关闭对话框</dt>
+              <dd>
+                <kbd>Esc</kbd>
+              </dd>
+            </dl>
+            <p className="muted">Demo 使用模拟模型。正式模型调用需要登录并有可用额度。</p>
+          </div>
+        </Dialog>
+      )}
+      {configEdit && (
+        <Dialog
+          label="项目参数"
+          className="managementDialog"
+          onClose={() => {
+            if (!busy) setConfigEdit(null);
+          }}
+        >
+          <form
+            className="configForm"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void run(async () => {
+                await api.config(configEdit);
+                setConfigEdit(null);
+                setStatus(await api.status());
+              });
+            }}
+          >
+            <DialogHeader title="项目参数" onClose={() => setConfigEdit(null)} closeDisabled={busy} />
+            {error && (
+              <p className="error dialogError" role="alert">
+                {error}
+              </p>
+            )}
+            <div className="formGrid configGrid">
+              <label>
+                书名
+                <input
+                  value={configEdit.title}
+                  onChange={(e) => setConfigEdit({...configEdit, title: e.target.value})}
+                />
+              </label>
+              {(
+                [
+                  ["targetChapters", "预计总章数"],
+                  ["volumes", "卷数"],
+                  ["minChars", "单章最少汉字"],
+                  ["maxChars", "单章最多汉字"],
+                  ["mainlinePercent", "主线占比（%）"],
+                  ["contextBudget", "知识上下文字符预算"],
+                  ["recentChapters", "近期正文篇数"],
+                  ["skillBudget", "Skill 字符预算"],
+                  ["tokenBudget", "知识上下文估算 Token 上限"],
+                  ["autoRevision", "自动局部修订次数（0–2）"],
+                  ["requestBudget", "单次请求 BPE 预算"],
+                ] as const
+              ).map(([key, label]) => (
+                <label key={key}>
+                  {label}
+                  <input
+                    type="number"
+                    min={key === "autoRevision" ? 0 : 1}
+                    value={configEdit[key] ?? 0}
+                    onChange={(e) => setConfigEdit({...configEdit, [key]: Number(e.target.value)})}
+                  />
+                </label>
+              ))}
+              <label>
+                本地 Ollama 嵌入模型（可选）
+                <input
+                  placeholder="留空关闭"
+                  value={configEdit.embeddingModel ?? ""}
+                  onChange={(e) => setConfigEdit({...configEdit, embeddingModel: e.target.value})}
+                />
+              </label>
+              <small className="fullField">仅向 127.0.0.1:11434 请求；需自行安装本地模型。</small>
+            </div>
+            <div className="dialogActions">
+              <button type="button" disabled={busy} onClick={() => setConfigEdit(null)}>
+                取消
+              </button>
+              <button className="primary" disabled={busy} type="submit">
+                保存
+              </button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+    </div>
+  );
+}
+createRoot(document.getElementById("root")!).render(
+  <PromptProvider>
+    <App />
+  </PromptProvider>,
+);

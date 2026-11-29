@@ -5,3 +5,4 @@ release/
 !.env.example
 *.sqlite*
 coverage/
+.agents/*

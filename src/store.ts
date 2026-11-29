@@ -302,7 +302,7 @@ export class NovelStore {
     const review=Array.from({length:this.chapterCount()-first},(_,i)=>first+i+1).filter(n=>!changes.has(n));
     return {chapters:[...changes.keys()].sort((a,b)=>a-b),affected,review,events,graph,issues};
   }
-  reviseBatch(candidates:Candidate[],revision:number,approved:boolean,graphInput?:unknown){
+  reviseBatch(candidates:Candidate[],revision:number,approved:boolean,graphInput?:unknown,reviewOnlyOnStateChange=false){
     if(approved!==true)throw Error("Author approval required");
     this.db.exec("BEGIN IMMEDIATE");
     try{
@@ -320,9 +320,13 @@ export class NovelStore {
       for(const e of impact.events)if(replaced.has(e.chapter))this.db.prepare("INSERT INTO events VALUES(?,?,?)").run(e.id,e.chapter,JSON.stringify(e));
       this.db.exec("DELETE FROM latest_events");for(const e of this.events())this.projectEvent(e);
       if(graphInput!==undefined)this.setSetting("story-graph",JSON.stringify(impact.graph));
-      this.setSetting("history-review",JSON.stringify([...new Set([...this.pendingHistoryReview().filter(n=>!replaced.has(n)),...impact.review])].sort((a,b)=>a-b)));
+      const beforeState=previous.filter(event=>replaced.has(event.chapter));
+      const afterState=impact.events.filter(event=>replaced.has(event.chapter));
+      const review=reviewOnlyOnStateChange&&JSON.stringify(beforeState)===JSON.stringify(afterState)?[]:impact.review;
+      const pending=this.pendingHistoryReview().filter(n=>reviewOnlyOnStateChange||!replaced.has(n));
+      this.setSetting("history-review",JSON.stringify([...new Set([...pending,...review])].sort((a,b)=>a-b)));
       this.db.exec("UPDATE meta SET revision=revision+1 WHERE id=1; COMMIT");
-      return {chapters:impact.chapters,affected:impact.affected,review:impact.review};
+      return {chapters:impact.chapters,affected:impact.affected,review};
     }catch(e){this.db.exec("ROLLBACK");throw e;}
   }
   revisionBatches(){
@@ -337,8 +341,8 @@ export class NovelStore {
     for(const c of data.after)if(JSON.stringify(this.chapter(c.number))!==JSON.stringify(c))throw Error("Chapter changed since this batch");
     return this.reviseBatch(data.before.map(c=>({...c,expectedRevision})),expectedRevision,true,data.graph);
   }
-  reviseCanon(candidate:Candidate,approved:boolean){
-    const result=this.reviseBatch([candidate],candidate.expectedRevision,approved);
+  reviseCanon(candidate:Candidate,approved:boolean,reviewOnlyOnStateChange=false){
+    const result=this.reviseBatch([candidate],candidate.expectedRevision,approved,undefined,reviewOnlyOnStateChange);
     return {chapter:candidate.chapter.number,affected:result.affected,review:result.review};
   }
   acknowledgeHistory(number:number,expectedRevision:number,approved:boolean){
@@ -553,12 +557,12 @@ export class NovelStore {
    }catch(e){this.db.exec("ROLLBACK");throw e;}
   }
   loadDraft(id:string):Candidate|undefined{const r=this.db.prepare("SELECT payload FROM drafts WHERE id=?").get(id);return r?JSON.parse(String(r.payload)):undefined;}
-  commit(id:string,approved:boolean,jobId?:string){
+  commit(id:string,approved:boolean,jobId?:string,replacement?:Candidate){
     if(approved!==true)throw new Error("Author approval required");
     this.db.exec("BEGIN IMMEDIATE");
     try{
       if(this.pendingHistoryReview().length)throw Error("Review affected historical chapters before continuing");
-      const c=this.loadDraft(id); if(!c)throw new Error("Unknown draft");
+      const c=replacement??this.loadDraft(id); if(!c)throw new Error("Unknown draft");
       if(c.expectedRevision!==this.revision())throw new Error("Stale draft");
       const {chapter,events}=c;
       const last=Number(this.db.prepare("SELECT COALESCE(MAX(number),0) AS n FROM chapters").get()!.n);

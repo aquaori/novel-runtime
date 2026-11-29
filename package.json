@@ -22,30 +22,30 @@
     "update:key": "node scripts/setup-update-key.mjs"
   },
   "dependencies": {
-    "@langchain/langgraph": "^0.2.74",
-    "@langchain/core": "^0.3.40",
-    "jose": "^6.0.11",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0",
-    "js-tiktoken": "1.0.21",
-    "@tiptap/react": "3.30.3",
+    "@langchain/core": "^1.5.1",
+    "@langchain/langgraph": "^1.7.5",
+    "@tiptap/markdown": "^3.35.1",
     "@tiptap/pm": "3.30.3",
-    "@tiptap/starter-kit": "3.30.3",
-    "@tiptap/markdown": "3.30.3",
-    "electron-updater": "6.8.12"
+    "@tiptap/react": "^3.35.1",
+    "@tiptap/starter-kit": "^3.35.1",
+    "electron-updater": "6.8.12",
+    "jose": "^6.0.11",
+    "js-tiktoken": "1.0.21",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
   },
   "devDependencies": {
+    "@electron/asar": "3.4.1",
     "@types/node": "^22.15.0",
-    "tsx": "^4.19.3",
-    "typescript": "^5.8.3",
-    "electron": "45.5.0",
-    "esbuild": "^0.25.5",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
-    "electron-builder": "^26.18.0",
-    "playwright": "^1.55.1",
+    "electron": "45.5.0",
+    "electron-builder": "^25.1.0",
+    "esbuild": "^0.25.5",
     "js-yaml": "4.3.2",
-    "@electron/asar": "3.4.1"
+    "playwright": "^1.55.1",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3"
   },
   "main": "dist/main.mjs",
   "build": {
