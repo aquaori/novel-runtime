@@ -10,19 +10,21 @@ import {semanticAudit} from "./semantic-audit.js";
 import {benchmarkTasks,runBenchmark,maxBenchCalls,type BenchMode} from "./benchmark.js";
 import {baseline,type SkillModule} from "./skills.js";
 import {targetedRevision} from "./targeted-revision.js";
-export const labSuites=["offline","connection","harness","memory","consistency","recovery","benchmark"] as const;
+import type {EmbeddingProvider} from "./semantic.js";
+export const labSuites=["offline","connection","harness","memory","consistency","recovery","benchmark","embedding"] as const;
 export type LabSuite=typeof labSuites[number];
-export interface LabConfig {suites:LabSuite[];maxCalls:number;model:string;includeImportedSkill:boolean;}
+export interface LabConfig {suites:LabSuite[];maxCalls:number;model:string;includeImportedSkill:boolean;embeddingModel?:string;}
 export interface LabCase {id:string;suite:LabSuite;status:"pass"|"fail"|"skip"|"blocked";ms:number;calls:number;detail:string;data?:unknown;}
 export interface LabRequest {caseId:string;stage:string;ms:number;estimatedInput:number;outputChars?:number;status:"ok"|"error";usage?:Usage;error?:string;outputPreview?:string;}
-export interface LabReport {format:"novel-runtime/lab-v1";id:string;started:string;finished?:string;mode:"offline"|"mock"|"live";model:string;config:LabConfig;calls:number;cases:LabCase[];requests:LabRequest[];samples:{id:string;body:string}[];mapping:{id:string;task:string;mode:BenchMode}[];status:"running"|"completed"|"cancelled";platform:string;version:string;}
-export function labMaxCalls(suites:LabSuite[]){return suites.reduce((n,s)=>n+({offline:0,connection:1,harness:7,memory:1,consistency:2,recovery:2,benchmark:18}[s]),0);}
+export interface LabReport {format:"novel-runtime/lab-v1";id:string;started:string;finished?:string;mode:"offline"|"mock"|"live"|"local";model:string;config:LabConfig;calls:number;cases:LabCase[];requests:LabRequest[];samples:{id:string;body:string}[];mapping:{id:string;task:string;mode:BenchMode}[];status:"running"|"completed"|"cancelled";platform:string;version:string;}
+export function labMaxCalls(suites:LabSuite[]){return suites.reduce((n,s)=>n+({offline:0,connection:1,harness:7,memory:1,consistency:2,recovery:2,benchmark:18,embedding:0}[s]),0);}
 export function parseLabConfig(raw:unknown):LabConfig {
  if(!raw||typeof raw!=="object")throw Error("Invalid lab options");
  const x=raw as LabConfig;
  if(!Array.isArray(x.suites)||!x.suites.length||x.suites.some(s=>!labSuites.includes(s))||new Set(x.suites).size!==x.suites.length||![0,20,60].includes(x.maxCalls)||typeof x.model!=="string"||x.model.length>200||typeof x.includeImportedSkill!=="boolean")throw Error("Invalid lab options");
- if(x.suites.some(s=>s!=="offline")&&(!x.maxCalls||!x.model.trim()))throw Error("Live suites require a model and request budget");
- return {suites:x.suites,maxCalls:x.maxCalls,model:x.model,includeImportedSkill:x.includeImportedSkill};
+ if(labMaxCalls(x.suites)>0&&(!x.maxCalls||!x.model.trim()))throw Error("Live suites require a model and request budget");
+ if(x.suites.includes("embedding")&&(typeof x.embeddingModel!=="string"||!/^[a-zA-Z0-9_.:/-]{1,100}$/.test(x.embeddingModel)||/cloud/i.test(x.embeddingModel)))throw Error("Select a local embedding model");
+ return {suites:x.suites,maxCalls:x.maxCalls,model:x.model,includeImportedSkill:x.includeImportedSkill,...(x.suites.includes("embedding")?{embeddingModel:x.embeddingModel}:{})};
 }
 const check=(ok:unknown,detail:string)=>{if(!ok)throw Error("ASSERT: "+detail);};
 function expectedFailure(fn:()=>unknown){try{fn();}catch{return;}throw Error("ASSERT: expected rejection");}
@@ -53,7 +55,7 @@ function localProvider():ModelProvider{return {async generate(req){
  if(req.instructions.includes("拟定"))return "回到渡口，等待天亮。";
  return "阿澄回到渡口。";
 }};}
-export interface LabOptions {config:LabConfig;mode:LabReport["mode"];provider?:ModelProvider;providerFactory?:(usage:(u:Usage,tag?:string)=>void)=>ModelProvider;modules?:SkillModule[];signal?:AbortSignal;version:string;onUpdate?:(report:LabReport)=>void;onCase?:(id:string)=>void;}
+export interface LabOptions {config:LabConfig;mode:LabReport["mode"];provider?:ModelProvider;providerFactory?:(usage:(u:Usage,tag?:string)=>void)=>ModelProvider;modules?:SkillModule[];embeddingProvider?:EmbeddingProvider;signal?:AbortSignal;version:string;onUpdate?:(report:LabReport)=>void;onCase?:(id:string)=>void;}
 export async function runLab(opts:LabOptions){
  const config=parseLabConfig(opts.config);
  const report:LabReport={format:"novel-runtime/lab-v1",id:randomUUID(),started:new Date().toISOString(),mode:opts.mode,model:config.model,config,calls:0,cases:[],requests:[],samples:[],mapping:[],status:"running",platform:process.platform+" "+process.arch,version:opts.version};
@@ -90,6 +92,17 @@ export async function runLab(opts:LabOptions){
  await test("offline-invalid-output","offline",0,async()=>{await expectedReject(()=>prepareCandidate({async generate(){return "not JSON";}},{number:1,title:"测试",body:"阿澄回家。"},0,""));await expectedReject(()=>prepareCandidate({async generate(){return JSON.stringify([{entityId:"阿澄",field:"weapon",value:"剑",quote:"不存在"}]);}},{number:1,title:"测试",body:"阿澄回家。"},0,""));return {invalidJsonRejected:true,unfoundedEvidenceRejected:true};});
  await test("offline-stream-fault","offline",0,async()=>{const mock:typeof fetch=async()=>new Response("data: {\"type\":\"response.output_text.delta\",\"delta\":\"半截\"}\n\n");const p=new ResponsesProvider(async()=>"synthetic","fixture",mock);await expectedReject(()=>p.generate({instructions:"test",context:"test"}));return {incompleteStreamRejected:true};});
  await test("offline-journal-resume","offline",0,()=>dbCase(async db=>{let calls=0,fail=true;const mock=localProvider(),p:ModelProvider={async generate(r){calls++;if(r.instructions.includes("提取本章")&&fail)throw Error("injected");return mock.generate(r);}};const id=startTask(db,{model:"fixture",title:"测试",goal:"回家",query:"",scene:"daily",profile:"quick"});await expectedReject(()=>runTask(db,id,p));check(!!db.job(id)?.stages.write&&db.chapterCount()===0,"missing checkpoint");fail=false;await runTask(db,id,p);check(calls===3,"write repeated after resume");db.commit("current",true,id);check(db.chapterCount()===1,"commit missing");return {mockAttempts:calls};}));
+ await test("local-semantic-retrieval","embedding",0,()=>dbCase(async db=>{
+  const provider=opts.embeddingProvider;check(provider&&provider.model===config.embeddingModel,"local embedding provider missing");
+  db.putDocument("target","旧日记录","遗失的青铜钥匙藏在废弃石井的底部。");
+  db.putDocument("weather","海港天气","海风很强，渔船暂缓出港。");
+  db.putDocument("food","午饭","米饭和蒸鱼已经做好。");
+  const start=Date.now(),stats=await db.buildEmbeddings(provider!,opts.signal),indexMs=Date.now()-start;
+  const q=Date.now(),hits=await db.semanticContext("寻找那件失物，应当去哪个地方？",1,provider!,opts.signal),queryMs=Date.now()-q;
+  check(stats.indexed===stats.total&&stats.total>=3,"embedding index incomplete");
+  check(hits.some(h=>h.source.startsWith("document:target#")),"semantic target not retrieved");
+  return {indexMs,queryMs,stats,ranking:hits.map(h=>({source:h.source,score:h.score,reason:h.reason}))};
+ }));
  await test("live-stream","connection",1,async()=>{let delta="";const answer=await bounded.generate({instructions:"只输出 LAB_OK_731",context:"连通性验收",usageTag:"connection",onDelta:t=>{delta+=t;}});check(answer.trim()==="LAB_OK_731","unexpected probe output");check(delta===answer,"stream deltas absent or mismatch");return {answer,streamChars:delta.length};});
  await test("live-harness","harness",6,()=>dbCase(async db=>{db.putDocument("rule","正式设定","阿澄住在渡口。",true);const id=startTask(db,{model:config.model,title:"返家",goal:"写阿澄回家的短场景，不引入新设定",query:"阿澄",scene:"daily",profile:"standard",verifySemantics:true,extractGraph:true},baseline);const r=await runTask(db,id,bounded);check(r.candidate.chapter.body.trim(),"empty draft");check(r.candidate.report?.structured,"review not structured");check(r.candidate.semanticAudit&&r.candidate.graph,"optional stages missing");check(db.chapterCount()===0,"unapproved canon mutation");check(!r.findings.some(x=>x.severity==="error"),"blocking consistency findings");db.commit("current",true,id);check(db.chapterCount()===1,"canon commit missing");return {candidate:r.candidate,findings:r.findings,stages:Object.keys(db.job(id)?.stages??{})};}));
  await test("live-targeted-edit","harness",1,async()=>{const body="她推开门。旧句：屋内非常安静。她放下提包。",selection="旧句：屋内非常安静。";const revised=await targetedRevision(bounded,body,selection,"删除旧句标签，并自然改写这句；保持其余正文完全不变","");check(revised.startsWith("她推开门。")&&revised.endsWith("她放下提包。")&&revised!==body&&!revised.includes("旧句："),"targeted revision changed unrelated prose or failed goal");return {original:body,revised};});
