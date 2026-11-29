@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {_electron} from "playwright";
 import {createRequire} from "node:module";
 const executablePath=createRequire(import.meta.url)("electron");
-import {mkdtemp,rm} from "node:fs/promises";
+import {mkdtemp,rm,readdir,readFile,mkdir} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 test("desktop demo: generate, approve, restart and reopen canon", {timeout:120000},async()=>{
@@ -137,5 +137,28 @@ test("1.0 closure: optional graph/audit stages and atomic two-chapter revision",
  await studio.getByRole("button",{name:"验证完整批次"}).click();await studio.getByRole("button",{name:"提交原子修订"}).click();
  await studio.getByRole("button",{name:"查看修订批次历史"}).click();await studio.getByRole("button",{name:"回滚最新批次"}).waitFor();
  await studio.getByRole("button",{name:"返回正文"}).click();await page.getByRole("button",{name:"第1章",exact:true}).click();await page.getByText("修订第1章。",{exact:true}).waitFor();
+ }finally{if(app)await app.close().catch(()=>{});await rm(dir,{recursive:true,force:true});}
+});
+
+test("Lab Runner desktop: offline and mock live suites write reports without modifying active novel",{timeout:180000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),"novel-lab-e2e-"));const output=join(dir,"reports");await mkdir(output);let app;
+ try{
+ app=await _electron.launch({executablePath,args:[".","--demo"],env:{...process.env,NOVEL_RUNTIME_TEST_DIR:dir},timeout:30000});const page=await app.firstWindow();page.setDefaultTimeout(30000);
+ await page.getByText("Demo · 无网络",{exact:true}).waitFor();
+ await page.locator(".editor").fill("真实工作副本的测试标记，不应进入报告。");
+ await page.getByText("已自动保存",{exact:true}).waitFor();
+ const before=await page.evaluate(()=>window.novel.status());
+ await app.evaluate(({dialog},path)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]});dialog.showMessageBox=async()=>({response:1,checkboxChecked:false});},output);
+ await page.getByRole("button",{name:"Lab Runner · 本地验收"}).click();const lab=page.getByRole("dialog",{name:"Lab Runner"});
+ await lab.getByRole("button",{name:"运行验收"}).click();await lab.getByText("报告已保存",{exact:true}).waitFor();
+ await lab.getByRole("button",{name:"标准 · 最多 20 次"}).click();await lab.getByRole("button",{name:"运行验收"}).click();await lab.getByText("报告已保存",{exact:true}).waitFor();
+ const dirs=await readdir(output);assert.equal(dirs.length,2);
+ const reports=await Promise.all(dirs.map(d=>readFile(join(output,d,"private","report.json"),"utf8")));
+ assert.ok(reports.every(x=>!x.includes("真实工作副本的测试标记")));
+ const parsed=reports.map(x=>JSON.parse(x));assert.ok(parsed.some(x=>x.mode==="offline"&&x.calls===0&&x.cases.every(c=>c.status==="pass")));
+ const mock=parsed.find(x=>x.mode==="mock");assert.ok(mock);assert.equal(mock.calls,13);assert.deepEqual(mock.cases.filter(c=>c.status!=="pass").map(c=>[c.id,c.detail]),[]);
+ await lab.getByRole("button",{name:"关闭",exact:true}).click();
+ const after=await page.evaluate(()=>window.novel.status());
+ assert.equal(after.revision,before.revision);assert.deepEqual(after.working,before.working);assert.deepEqual(after.usage,before.usage);assert.deepEqual(after.chapters,before.chapters);
  }finally{if(app)await app.close().catch(()=>{});await rm(dir,{recursive:true,force:true});}
 });

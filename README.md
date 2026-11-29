@@ -38,3 +38,7 @@ npm run package:win
 ```
 
 真实 SIWC 登录和模型发现已由作者在旧版实测成功，真实生成尚受订阅额度限制。CI 使用合成文本与模拟模型，不代表实际文学质量或真实模型可用性。详见 ARCHITECTURE.md、PRIVACY.md、ROADMAP.md、PROGRESS.md 和 docs/VISION-0.5.md。
+
+## 本地自动化验收
+
+从侧栏打开 Lab Runner，选择离线、标准或深度验收。完整源码测试可执行 `npm run lab:source -- ./lab-output`。详见 [Lab Runner 使用说明](docs/LAB-RUNNER.md)。

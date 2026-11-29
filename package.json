@@ -17,7 +17,8 @@
     "test:e2e": "node --test tests/desktop.e2e.mjs",
     "package:win": "npm run build && electron-builder --win portable --x64 --publish never",
     "install:electron": "install-electron",
-    "benchmark:pack": "node scripts/benchmark-pack.mjs"
+    "benchmark:pack": "node scripts/benchmark-pack.mjs",
+    "lab:source": "node scripts/lab-source.mjs"
   },
   "dependencies": {
     "@langchain/langgraph": "^0.2.74",

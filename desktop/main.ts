@@ -230,6 +230,7 @@ if(instance)app.whenReady().then(()=>{
   const mode=live?(demo?"mock":"live"):"offline";
   const report=await runLab({config,mode,version:app.getVersion(),signal:controller?.signal,modules:config.includeImportedSkill?modules:undefined,
    providerFactory:live?usage=>demo?{async generate(req){
+    if(req.instructions.includes("仅完成作者要求的局部修改")){const x=JSON.parse(req.context);return JSON.stringify([{quote:x.selection,replacement:"屋里静悄悄的。"}]);}
     if(req.instructions.includes("LAB_OK_731")){req.onDelta?.("LAB_OK_731");return "LAB_OK_731";}
     if(req.instructions.includes("字段 time 和 person"))return JSON.stringify({time:"冬至夜",person:"守桥人"});
     if(req.instructions.includes("语义一致性核验")){const x=JSON.parse(req.context);if(x.chapter.body.includes("完好的原来那把银剑"))return JSON.stringify([{category:"fact",quote:"完好的原来那把银剑",referenceId:"rule",referenceQuote:"银剑已永久销毁且无法修复",explanation:"与正式规则冲突"}]);return "[]";}

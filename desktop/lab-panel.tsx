@@ -5,7 +5,7 @@ export interface LabApi{labRun(a:LabConfig):Promise<{path:string;report:LabRepor
 const items:{id:LabSuite;label:string;desc:string;cost:number}[]=[
  {id:"offline",label:"离线核心回归",desc:"远程伏笔、状态事务、知识边界、档案、无效输出、SSE 和断点恢复",cost:0},
  {id:"connection",label:"流式模型连通性",desc:"真实授权、输出与增量一致性",cost:1},
- {id:"harness",label:"Harness 全链路",desc:"规划、正文、审稿、状态提取、语义核验、图谱及审批",cost:6},
+ {id:"harness",label:"Harness 全链路",desc:"规划、正文、审稿、状态提取、语义核验、图谱、审批及选区修改",cost:7},
  {id:"memory",label:"长程记忆",desc:"第 300 章召回第 3 章的承诺",cost:1},
  {id:"consistency",label:"一致性正负例",desc:"已知矛盾与无矛盾文本",cost:2},
  {id:"recovery",label:"真实推理 + 人工故障注入",desc:"正文完成后模拟中断，确认恢复不重写",cost:2},
@@ -15,7 +15,7 @@ export function LabPanel({api,model,demo,hasSkill,onClose,run,busy,stage}:{api:L
  const [suites,setSuites]=useState<LabSuite[]>(["offline"]),[maxCalls,setMaxCalls]=useState(0),[imported,setImported]=useState(false),[progress,setProgress]=useState<Progress|null>(null),[result,setResult]=useState<{path:string;report:LabReport}|null>(null),[error,setError]=useState("");
  useEffect(()=>api.onLabProgress(setProgress),[]);
  const ceiling=items.filter(x=>suites.includes(x.id)).reduce((n,x)=>n+x.cost,0);
- function preset(n:number){setMaxCalls(n);setSuites(n===0?["offline"]:items.filter(x=>x.id!=="benchmark"||n===60&&hasSkill).map(x=>x.id));setImported(n===60&&hasSkill);}
+ function preset(n:number){setMaxCalls(n);setSuites(n===0?["offline"]:items.filter(x=>x.id!=="benchmark"||n===60&&hasSkill).map(x=>x.id));setImported(false);}
  const labels={pass:"通过",fail:"失败",skip:"跳过",blocked:"阻塞"};
  return <div className="studioBackdrop"><section className="studioWindow" role="dialog" aria-modal="true" aria-label="Lab Runner"><header><div><h2>Lab Runner · 本地验收</h2><small>{demo?"Demo：模拟模型，不代表真实推理通过":model?"当前模型："+model:"未选择模型，可运行离线测试"}</small></div><div className="toolbar">{busy&&<button onClick={()=>api.cancel()}>取消测试</button>}<button disabled={busy} onClick={onClose}>关闭</button></div></header><div className="studioBody studioPane">
  <p className="notice">所有测试使用合成小说和独立内存数据库。报告逐步写入所选目录，不上传、不修改真实小说。完整源码回归和 Playwright E2E 见使用文档。</p>

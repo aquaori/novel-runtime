@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {runLab,parseLabConfig} from "../src/lab.js";
 test("offline lab executes isolated assertions without a model",async()=>{
  const r=await runLab({config:{suites:["offline"],maxCalls:0,model:"",includeImportedSkill:false},mode:"offline",version:"test"});
- assert.equal(r.calls,0);assert.equal(r.cases.length,7);assert.deepEqual(r.cases.filter(c=>c.status!=="pass").map(c=>[c.id,c.detail]),[]);
+ assert.equal(r.calls,0);assert.equal(r.cases.length,9);assert.deepEqual(r.cases.filter(c=>c.status!=="pass").map(c=>[c.id,c.detail]),[]);
 });
 test("lab enforces budget and stops on quota, persists progress",async()=>{
  let calls=0,updates=0;
