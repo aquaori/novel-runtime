@@ -13,3 +13,9 @@ Source: user-supplied Figma export 2026-11-29, 31 screen frames and one design f
 - Character profile uses real entity/relationship/appearance statistics (initial placeholder if no portrait field exists); long-term memory uses real digest and chapter coverage, not invented version identifiers.
 - Atomic batch changes proceed through three real stages, and commit requires current validated payload and author approval. Existing batch test updated for the added confirmation stage.
 - Linux CI installs Noto CJK to support screenshot inspection. Reference pane retains a fixed 270px width in this increment; branch lineage, model account quota UI, exact portrait metadata, finer settings pages and screenshot-level visual parity are not finished.
+
+## Third implementation increment
+- Six full-height settings areas replace the former three-category popup, with inline project configuration, real account/usage data, book management, Lab Runner and appearance preferences. The settings view now uses the standard desktop workspace rather than a native modal; update installation remains available from the title bar after returning to the writing workspace.
+- Branch overview reads real counts and fork chapter from SQLite in read-only mode; new forks record parent branch and preserve it in archive settings. Old branches without recorded parent remain unknown.
+- Chapter-specific Markdown export uses a save-file dialog and real canon data. Inspector has a fixed approval footer.
+- The existing settings E2E assertion was updated for nonmodal navigation. Chapter deletion and further object menus still need safe handling; no destructive operation was enabled without backend guarantees.

@@ -65,7 +65,7 @@ export class NovelStore {
   archiveRows(){
     const tables={chapters:"number",documents:"id",events:"chapter,rowid",drafts:"id",jobs:"id",draft_versions:"id",model_usage:"id",plan_versions:"id",canon_versions:"id",revision_batches:"id",copilot_messages:"id",proposals:"id"} as const;
     const rows:Record<string,unknown[]>={};for(const [table,order] of Object.entries(tables))rows[table]=this.db.prepare("SELECT * FROM "+table+" ORDER BY "+order).all();
-    const keys=["project-config","entities","constraints","volumes","outline-v1","story-graph","memory-v1","history-review","working-copy","current-job","skill-modules","copilot-trace","copilot-writing-task","forked-at"];
+    const keys=["project-config","entities","constraints","volumes","outline-v1","story-graph","memory-v1","history-review","working-copy","current-job","skill-modules","copilot-trace","copilot-writing-task","forked-at","forked-from"];
     rows.settings=keys.flatMap(key=>{const value=this.getSetting(key);return value===undefined?[]:[{key,value}];});
     return {format:"novel-runtime/archive-v1",revision:this.revision(),rows};
   }
@@ -74,7 +74,7 @@ export class NovelStore {
     const a=raw as {format?:unknown;revision?:unknown;rows?:Record<string,unknown>};
     if(a.format!=="novel-runtime/archive-v1"||typeof a.revision!=="number"||!Number.isSafeInteger(a.revision)||a.revision<0||!a.rows||typeof a.rows!=="object")throw Error("Invalid archive header");
     const columns={chapters:["number","title","body","digest"],documents:["id","title","body","required","status","category","effective_chapter"],events:["id","chapter","payload"],drafts:["id","payload"],jobs:["id","input","status","stages"],draft_versions:["id","chapter","payload","created"],model_usage:["id","job","stage","model","input","output","total","at"],plan_versions:["id","payload","created"],canon_versions:["id","chapter","payload","created"],revision_batches:["id","payload","created"],copilot_messages:["id","role","content","created"],proposals:["id","payload","status"],settings:["key","value"]};
-    const keys=new Set(["project-config","entities","constraints","volumes","outline-v1","story-graph","memory-v1","history-review","working-copy","current-job","skill-modules","copilot-trace","copilot-writing-task","forked-at"]);
+    const keys=new Set(["project-config","entities","constraints","volumes","outline-v1","story-graph","memory-v1","history-review","working-copy","current-job","skill-modules","copilot-trace","copilot-writing-task","forked-at","forked-from"]);
     if(Object.keys(a.rows).some(k=>!Object.hasOwn(columns,k)))throw Error("Unknown archive table");
     this.db.exec("BEGIN IMMEDIATE");
     try{
@@ -520,7 +520,7 @@ export class NovelStore {
   }
   // Fork from an approved chapter. Current reference documents are copied
   // intentionally; the author must review any references describing later canon.
-  fork(targetPath:string,through:number){
+  fork(targetPath:string,through:number,parent?:string){
     const chapters=this.chapters(),events=this.events();
     if(!Number.isSafeInteger(through)||through<0||through>chapters.length)throw new Error("Invalid fork chapter");
     const target=new NovelStore(targetPath);
@@ -538,6 +538,7 @@ export class NovelStore {
       target.setSetting("memory-v1",JSON.stringify(this.summaries().filter(s=>s.end<=through)));
       target.setSetting("history-review",JSON.stringify(this.pendingHistoryReview().filter(n=>n<=through)));
       target.setSetting("forked-at",String(through));
+      if(parent)target.setSetting("forked-from",parent);
     }finally{target.close();}
   }
   saveDraft(id:string,candidate:Candidate,jobId?:string){

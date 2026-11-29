@@ -49,6 +49,7 @@ type Status = {
   skill: string[];
   branch: string;
   branches: string[];
+  branchInfo: {name:string;parent:string|null;through:number|null;chapters:number|null}[];
   config: ProjectConfig;
   demo: boolean;
   accounts: {id: string; label: string; connected: boolean}[];
@@ -57,6 +58,7 @@ type Status = {
 type Result = {candidate: Candidate; review?: string; included?: string[]; findings: Finding[]};
 type Api = {
   saveChapter(a: unknown): Promise<Chapter>;
+  exportChapter(n:number):Promise<boolean>;
   bookArchive(): Promise<boolean>;
   bookRestore(): Promise<boolean>;
   quickEdit(a: unknown): Promise<string>;
@@ -185,7 +187,10 @@ function App() {
   const [tabs,setTabs]=useState<number[]>([]);
   const [referenceView,setReferenceView]=useState<ReferenceView|null>(null);
   const [closedVolumes,setClosedVolumes]=useState<number[]>([]);
-  const [settingsSection,setSettingsSection]=useState<"account"|"skill"|"test">("account");
+  const [settingsSection,setSettingsSection]=useState<"account"|"skill"|"parameters"|"library"|"lab"|"appearance">("account");
+  const [settingsConfig,setSettingsConfig]=useState<ProjectConfig|null>(null);
+  const [appearance,setAppearance]=useState(()=>{try{const a=JSON.parse(localStorage.getItem("novel-runtime.appearance")||"null");return {font:a?.font==="sans"?"sans":"serif",size:[15,16,17,18,20,22].includes(a?.size)?Number(a.size):17,width:[620,720,780,860,960].includes(a?.width)?Number(a.width):720}}catch{return {font:"serif",size:17,width:720}}});
+  useEffect(()=>{try{localStorage.setItem("novel-runtime.appearance",JSON.stringify(appearance))}catch{}},[appearance]);
   const [toast,setToast]=useState("");
   const [rewrite,setRewrite]=useState<{scope:string;chapter:Chapter;selection:string;instruction:string;next?:string}|null>(null);
   const referenceWidth=270;
@@ -656,7 +661,7 @@ function App() {
       {label:"重命名标题",icon:"pen",separator:true,run:()=>void openChapter(number).then(()=>requestAnimationFrame(()=>chapterTitleRef.current?.focus()))},
       {label:"查看版本历史",icon:"history",run:()=>openWorkspace("history",number)},
       {label:"提取历史状态…",icon:"graph",run:()=>void openChapter(number).then(()=>showDesk("review"))},
-      {label:"导出本章 Markdown",icon:"download",disabled:true,separator:true,detail:"当前 IPC 仅支持整书导出"},
+      {label:"导出本章 Markdown",icon:"download",separator:true,run:()=>void run(()=>api.exportChapter(number))},
       {label:"删除章节…",icon:"trash",danger:true,separator:true,disabled:true,detail:"待实现安全回退 IPC"},
     ];setMenu({x:e.clientX,y:e.clientY,items});
   }
@@ -664,20 +669,34 @@ function App() {
   useEffect(()=>{if(!toast)return;const t=setTimeout(()=>setToast(""),3000);return()=>clearTimeout(t)},[toast]);
   const workspaceTitle = studioView?.label ?? (route.page === "knowledge" ? "知识库" : "Lab Runner");
   const workspaceIcon: IconName = studioView?.icon ?? (route.page === "knowledge" ? "archive" : "flask");
+  const settingPages=[{id:"account",title:"模型与账户",icon:"settings",detail:"授权、账户与用量"},{id:"skill",title:"写作 Skill 与语言基线",icon:"pen",detail:"写作规范、深读参考"},{id:"parameters",title:"项目与篇幅参数",icon:"outline",detail:"字数、预算与检索"},{id:"library",title:"书架、导出与备份",icon:"book",detail:"工程管理与安全恢复"},{id:"lab",title:"Lab Runner 本地验收",icon:"flask",detail:"本地回归与写作对照"},{id:"appearance",title:"外观、快捷键与更新",icon:"panel",detail:"编辑器与软件更新"}] as const;
+  const settingsPage=settingPages.find(p=>p.id===settingsSection)!;
+  useEffect(()=>{if(utility==="settings"&&status)setSettingsConfig({...status.config});},[utility,status?.project,status?.branch,status?.config]);
+  const settingsDirty=!!settingsConfig&&!!status&&JSON.stringify(settingsConfig)!==JSON.stringify(status.config);
+  async function selectSetting(section:typeof settingsSection){
+    if(busy)return;
+    if(settingsDirty&&!(await confirmAction("尚未保存项目参数，放弃修改？")))return;
+    if(status)setSettingsConfig({...status.config});
+    setSettingsSection(section);
+  }
   const closeUtility = () => {
-    if (!busy) setUtility(null);
+    if(busy)return;
+    if(utility==="settings"&&settingsDirty){void confirmAction("放弃尚未保存的项目参数？").then(ok=>{if(ok)setUtility(null)});return;}
+    setUtility(null);
   };
+  const settingsActive=utility==="settings";
+  const branchRows=status?.branchInfo??[];
 
   return (
     <div
-      style={{"--shelf-user": shelfWidth + "px", "--desk-user": deskWidth + "px"} as React.CSSProperties}
+      style={{"--shelf-user": shelfWidth + "px", "--desk-user": deskWidth + "px","--nr-paper-width":appearance.width+"px","--nr-prose-size":appearance.size+"px","--nr-prose-font":appearance.font==="sans"?"var(--font-ui)":"var(--font-serif)"} as React.CSSProperties}
       className={
         "appShell" +
         (focusMode ? " isFocused" : "") +
         (panelOpen ? " hasDesk" : "") +
         (shelfOpen ? " hasShelf" : "") +
         (shelfCollapsed ? " shelfCollapsed" : "") +
-        (manuscriptActive ? "" : " isWorkspace")
+        (manuscriptActive&&!settingsActive ? "" : " isWorkspace")
       }
     >
       <a
@@ -732,10 +751,10 @@ function App() {
             {status?.demo && <span className="demoStatus">{status.account}</span>}
           </div>
         </div>
-        <div className="headerBreadcrumb"><Icon name="chevron" size={12}/>{manuscriptActive?"写作工作台":workspaceTitle}{manuscriptActive&&<><Icon name="chevron" size={12}/>第 {chapterNumber} 章</>}</div>
+        <div className="headerBreadcrumb"><Icon name="chevron" size={12}/>{settingsActive?"设置与工程中心 / "+settingsPage.title:manuscriptActive?"写作工作台":workspaceTitle}{manuscriptActive&&!settingsActive&&<><Icon name="chevron" size={12}/>第 {chapterNumber} 章</>}</div>
         <div className="appActions">
-          {manuscriptActive&&<><div className="headerModes"><button className="current" onClick={()=>void openDraft()}><Icon name="pen" size={14}/>写作</button><button onClick={()=>openWorkspace("plan")}>大纲</button><button onClick={()=>{document.querySelector<HTMLButtonElement>('.viewChoices button:last-child')?.click();}}>预览</button></div><button className="quiet titleHistory" onClick={()=>openWorkspace("history",selected?.number)}><Icon name="history" size={16}/>历史记录</button><button className="quiet headerSave" disabled={busy||!status} onClick={()=>{if(selected)showDesk("review");else void saveWorking().then(()=>setToast("草稿已保存到本地")).catch(e=>setError(String(e)));}}><Icon name="check" size={15}/>{selected?(chapterChanged?"待提交修改":"已保存正式章"):(saved==="待保存"?"保存草稿":"已保存草稿")}</button></>}
-          {manuscriptActive && (
+          {manuscriptActive&&!settingsActive&&<><div className="headerModes"><button className="current" onClick={()=>void openDraft()}><Icon name="pen" size={14}/>写作</button><button onClick={()=>openWorkspace("plan")}>大纲</button><button onClick={()=>{document.querySelector<HTMLButtonElement>('.viewChoices button:last-child')?.click();}}>预览</button></div><button className="quiet titleHistory" onClick={()=>openWorkspace("history",selected?.number)}><Icon name="history" size={16}/>历史记录</button><button className="quiet headerSave" disabled={busy||!status} onClick={()=>{if(selected)showDesk("review");else void saveWorking().then(()=>setToast("草稿已保存到本地")).catch(e=>setError(String(e)));}}><Icon name="check" size={15}/>{selected?(chapterChanged?"待提交修改":"已保存正式章"):(saved==="待保存"?"保存草稿":"已保存草稿")}</button></>}
+          {manuscriptActive && !settingsActive && (
             <>
               <button
                 className="quiet focusButton"
@@ -839,7 +858,7 @@ function App() {
             </button>
           ))}
         </nav>
-        <div className="railFooter"><button className="railButton" aria-label="全局命令面板" title="全局命令面板 Ctrl+K" onClick={()=>setPaletteOpen(true)}><Icon name="search" size={19}/><span className="railLabel">检索</span></button>
+        <div className="railFooter"><button className={"railButton"+(settingsActive?" current":"")} aria-label="设置与工程中心" onClick={()=>setUtility("settings")}><Icon name="settings" size={19}/><span className="railLabel">设置</span></button><button className="railButton" aria-label="全局命令面板" title="全局命令面板 Ctrl+K" onClick={()=>setPaletteOpen(true)}><Icon name="search" size={19}/><span className="railLabel">检索</span></button>
           <button
             className={"railButton" + (route.page === "lab" ? " current" : "")}
             title="Lab Runner · 本地验收"
@@ -935,7 +954,7 @@ function App() {
         </div>
       </aside>
 
-      <main hidden={!manuscriptActive} className="manuscript" id="manuscript" tabIndex={-1} ref={skipTarget}>
+      <main hidden={!manuscriptActive||settingsActive} className="manuscript" id="manuscript" tabIndex={-1} ref={skipTarget}>
         <nav className="editorTabs" aria-label="编辑器标签页"><button className={!selected?"active":""} aria-label="打开草稿标签页" onClick={()=>void openDraft()}><Icon name="pen" size={15}/>{title||"当前草稿"}</button>{tabs.map(n=><div className={"editorTab"+(selected?.number===n?" active":"")} key={n} onContextMenu={e=>chapterMenu(e,n)}><button aria-label={"打开标签页："+(status?.chapters.find(c=>c.number===n)?.title??n)} onClick={()=>void openChapter(n)}><Icon name="page" size={15}/>{status?.chapters.find(c=>c.number===n)?.title??("第 "+n+" 章")}</button><button className="tabClose" aria-label={"关闭第 "+n+" 章标签页"} onClick={()=>closeTab(n)}><Icon name="close" size={12}/></button></div>)}{referenceView&&<div className="editorTab"><Icon name="book" size={15}/>{referenceView.title}<button className="tabClose" aria-label="关闭参考" onClick={()=>setReferenceView(null)}><Icon name="close" size={12}/></button></div>}<button className="tabAdd" aria-label="打开其他章节或设定" onClick={()=>setPaletteOpen(true)}><Icon name="plus" size={16}/></button></nav>
         <header className="documentHeader">
           <div className="documentTrail">
@@ -1686,6 +1705,7 @@ function App() {
             </section>
           </div>
         </div>
+        {deskTab==="review"&&<div className="inspectorFooter"><small className={activeDraft?.findings.some(f=>f.severity==="error")?"error":"muted"}>{activeDraft?.findings.some(f=>f.severity==="error")?"存在阻断项，请处理后重新核验。":allowSave?"等待作者确认正式入库":"暂无可提交修改"}</small><button className="primary" disabled={!allowSave||!!activeDraft?.findings.some(f=>f.severity==="error")} onClick={saveActiveChapter}><Icon name="check" size={16}/>{selected?"审核并保存新版本":"审核并保存为正式章节（Canon）"}</button></div>}
         {deskTab === "compose" && !selected && (
           <div className="deskRun">
             <small>
@@ -1764,7 +1784,7 @@ function App() {
         )}
       </aside>
 
-      {!manuscriptActive && (
+      {!manuscriptActive && !settingsActive && (
         <main
           className="workspaceMain"
           data-page={route.page}
@@ -2064,6 +2084,7 @@ function App() {
       {utility === "project" && (
         <Dialog label="小说与分支" className="managementDialog" onClose={closeUtility}>
           <DialogHeader title="小说与分支" detail={bookTitle} onClose={closeUtility} closeDisabled={busy} />
+          <section className="branchOverview"><h3>剧情分支管理</h3><div className="branchMap">{branchRows.map(b=><button key={b.name} disabled={busy||b.name===status?.branch} className={"branchNode"+(b.name===status?.branch?" current":"")} onClick={()=>void run(()=>switchTo(()=>api.branch({name:b.name})))}><Icon name="branch" size={18}/><span><b>{b.name}</b><small>{b.name==="main"?"主分支":(b.parent??"来源未记录")+" · "+(b.through===null?"分叉点未记录":"第 "+b.through+" 章分叉")}</small></span><span>{b.chapters??"—"} 章</span></button>)}</div></section>
           {error && (
             <p className="error dialogError" role="alert">
               {error}
@@ -2259,18 +2280,22 @@ function App() {
         </Dialog>
       )}
 
-      {utility === "settings" && (
-        <Dialog label="设置" className="managementDialog" onClose={closeUtility}>
-          <DialogHeader title="设置与工程中心" onClose={closeUtility} closeDisabled={busy} />
-          {error && (
-            <p className="error dialogError" role="alert">
-              {error}
-            </p>
-          )}
-          <div className="settingsWorkspace"><nav className="settingsNavigation" aria-label="设置分类"><button aria-current={settingsSection==="account"?"page":undefined} onClick={()=>setSettingsSection("account")}><Icon name="settings" size={18}/>模型与账户</button><button aria-current={settingsSection==="skill"?"page":undefined} onClick={()=>setSettingsSection("skill")}><Icon name="pen" size={18}/>写作 Skill 与语言基线</button><button disabled={!status||busy} onClick={()=>{if(status){setUtility(null);setConfigEdit({...status.config})}}}><Icon name="outline" size={18}/>项目与篇幅参数</button><button onClick={()=>setUtility("project")}><Icon name="book" size={18}/>书架、导出与备份</button><button onClick={()=>{setUtility(null);openWorkspace("lab")}}><Icon name="flask" size={18}/>Lab Runner 本地验收</button><button onClick={toggleTheme}><Icon name={theme==="dark"?"sun":"moon"} size={18}/>切换外观</button><button aria-current={settingsSection==="test"?"page":undefined} onClick={()=>setSettingsSection("test")}><Icon name="flask" size={18}/>独立匿名测试</button></nav><div className="managementGrid settingsGrid">
-            <section hidden={settingsSection!=="account"}>
+      {settingsActive&&(
+        <main className="workspaceMain settingsMain" aria-label="设置" ref={workspaceTarget} tabIndex={-1}>
+          <div className="settingsPageLayout">
+            <nav className="settingsNavigation" aria-label="设置分类">
+              <h3>设置与工程中心</h3>
+              <button className="workspaceSearch" onClick={()=>setPaletteOpen(true)}><Icon name="search" size={15}/>搜索设置… <kbd>Ctrl + K</kbd></button>
+              {settingPages.map(page=><button key={page.id} disabled={busy} aria-current={settingsSection===page.id?"page":undefined} onClick={()=>void selectSetting(page.id)}><Icon name={page.icon} size={18}/><span><b>{page.title}</b><small>{page.detail}</small></span></button>)}
+              <button className="settingsBack" aria-label="关闭" disabled={busy} onClick={closeUtility}><Icon name="chevron" size={14}/>返回工作台</button>
+            </nav>
+            <div className="settingsPageContent">
+              <header className="settingsTitle"><Icon name={settingsPage.icon} size={24}/><div><h1>{settingsPage.title}</h1><p>{settingsPage.detail}</p></div></header>
+              {error&&<p className="error" role="alert">{error}</p>}
+              <div className="settingsCards" hidden={settingsSection==="lab"}>
+                            <section hidden={settingsSection!=="account"} className="settingCard accountCard">
               <h3>模型账户</h3>
-              <p className="muted">{status?.account ?? "未连接 ChatGPT"}</p>
+              <p className="muted">{status?.account ?? "未连接 ChatGPT"}</p><div className="accountRows">{(status?.accounts??[]).map(a=><div key={a.id}><span className="accountAvatar">C</span><b>{a.label}</b><span className={a.connected?"draftStamp":"reviewBadge"}>{a.connected?"已授权":"需授权"}</span>{a.id===status?.activeAccount&&<small>主账户</small>}</div>)}</div>
               {!status?.demo && !!status?.accounts.length && (
                 <select
                   aria-label="ChatGPT 账户"
@@ -2354,7 +2379,7 @@ function App() {
                 </>
               )}
             </section>
-            <section hidden={settingsSection!=="skill"}>
+            <section hidden={settingsSection!=="skill"} className="settingCard skillCard">
               <h3>写作 Skill 与语言基线</h3>
               <p className="muted">
                 {status?.skill.length ? "已启用模块 " + status.skill.join("、") : "尚未导入写作 Skill"}
@@ -2404,7 +2429,241 @@ function App() {
                 移除深读参考
               </button>
             </section>
-            <section hidden={settingsSection!=="test"}>
+            
+                {settingsSection==="account"&&<><section className="settingCard usageCard"><h3>用量概览</h3><div className="settingMetrics"><div><small>当前任务请求</small><b>{status?.usage.reduce((n,u)=>n+u.calls,0)??0}</b></div><div><small>当前任务 Token</small><b>{(status?.usage.reduce((n,u)=>n+u.total,0)??0).toLocaleString()}</b></div></div><p className="notice">仅统计服务端实际返回的任务用量，订阅剩余额度请前往账户用量页面。</p><button onClick={()=>void run(()=>api.usage())}>查看明细</button></section><section className="settingCard wide"><h3>本地嵌入模型 · Ollama</h3><p>服务地址：127.0.0.1:11434</p><p>当前模型：{status?.config.embeddingModel||"未配置"}</p><button onClick={()=>void selectSetting("parameters")}>配置本地检索模型</button></section></>}
+                {settingsSection==="parameters"&&settingsConfig&&<section className="settingCard wide"><h3>项目资料与篇幅预算</h3><div className="formGrid configGrid">
+              <label>
+                书名
+                <input
+                  value={settingsConfig.title}
+                  onChange={(e) => setSettingsConfig({...settingsConfig, title: e.target.value})}
+                />
+              </label>
+              {(
+                [
+                  ["targetChapters", "预计总章数"],
+                  ["volumes", "卷数"],
+                  ["minChars", "单章最少汉字"],
+                  ["maxChars", "单章最多汉字"],
+                  ["mainlinePercent", "主线占比（%）"],
+                  ["contextBudget", "知识上下文字符预算"],
+                  ["recentChapters", "近期正文篇数"],
+                  ["skillBudget", "Skill 字符预算"],
+                  ["tokenBudget", "知识上下文估算 Token 上限"],
+                  ["autoRevision", "自动局部修订次数（0–2）"],
+                  ["requestBudget", "单次请求 BPE 预算"],
+                ] as const
+              ).map(([key, label]) => (
+                <label key={key}>
+                  {label}
+                  <input
+                    type="number"
+                    min={key === "autoRevision" ? 0 : 1}
+                    value={settingsConfig[key] ?? 0}
+                    onChange={(e) => setSettingsConfig({...settingsConfig, [key]: Number(e.target.value)})}
+                  />
+                </label>
+              ))}
+              <label>
+                本地 Ollama 嵌入模型（可选）
+                <input
+                  placeholder="留空关闭"
+                  value={settingsConfig.embeddingModel ?? ""}
+                  onChange={(e) => setSettingsConfig({...settingsConfig, embeddingModel: e.target.value})}
+                />
+              </label>
+              <small className="fullField">仅向 127.0.0.1:11434 请求；需自行安装本地模型。</small>
+            </div><progress max={Math.max(1,settingsConfig.targetChapters)} value={Math.min(settingsConfig.targetChapters,status?.chapters.length??0)}/><small>正式章节 {status?.chapters.length??0} / {settingsConfig.targetChapters}</small></section>}
+                {settingsSection==="library"&&<div className="settingsLibrary wide"><div className="managementGrid settingsLibraryGrid">
+            <section>
+              <h3>小说工程</h3>
+              <select
+                aria-label="当前小说"
+                value={status?.project ?? "legacy"}
+                disabled={busy}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  void run(() => switchTo(() => api.project({id})));
+                }}
+              >
+                {status?.projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.title}
+                  </option>
+                ))}
+              </select>
+              <label>
+                新小说书名
+                <input
+                  placeholder="新小说书名"
+                  value={projectName}
+                  onChange={(e) => setProjectName(e.target.value)}
+                />
+              </label>
+              <button
+                className="primary"
+                disabled={busy || !projectName.trim()}
+                onClick={() =>
+                  run(async () => {
+                    await switchTo(() => api.project({create: true, title: projectName}));
+                    setProjectName("");
+                  })
+                }
+              >
+                创建小说
+              </button>
+            </section>
+            <section>
+              <h3>剧情分支</h3>
+              <select
+                aria-label="当前分支"
+                value={status?.branch ?? "main"}
+                disabled={busy}
+                onChange={(e) => {
+                  const name = e.target.value;
+                  void run(() => switchTo(() => api.branch({name})));
+                }}
+              >
+                {status?.branches.map((b) => (
+                  <option key={b}>{b}</option>
+                ))}
+              </select>
+              <label>
+                新分支名
+                <input placeholder="新分支名" value={branchName} onChange={(e) => setBranchName(e.target.value)} />
+              </label>
+              <label>
+                从第{" "}
+                <input
+                  type="number"
+                  min={0}
+                  max={status?.chapters.length ?? 0}
+                  value={forkAt}
+                  onChange={(e) => setForkAt(Number(e.target.value))}
+                />{" "}
+                章分支
+              </label>
+              <button
+                disabled={busy || !branchName.trim()}
+                onClick={() =>
+                  run(async () => {
+                    if (!(await confirmAction("新分支将继承指定章节及当前知识文档，请检查其中是否包含后续剧情。")))
+                      return;
+                    await switchTo(() => api.branch({name: branchName, fork: true, through: forkAt}));
+                    setBranchName("");
+                  })
+                }
+              >
+                创建分支
+              </button>
+            </section>
+            <section>
+              <h3>项目配置</h3>
+              {status && (
+                <button
+                  disabled={busy}
+                  onClick={() => {
+                    setUtility(null);
+                    setConfigEdit({...status.config});
+                  }}
+                >
+                  书名与篇幅设置
+                </button>
+              )}
+              <button disabled={busy} onClick={() => openWorkspace("meta")}>
+                分卷设置
+              </button>
+              <button
+                disabled={busy || !!result || !!body}
+                onClick={() =>
+                  run(async () => {
+                    await api.importChapters();
+                    await load();
+                  })
+                }
+              >
+                批量导入已有章节
+              </button>
+              {body && <small>请先处理当前草稿，再批量导入章节。</small>}
+            </section>
+            <section>
+              <h3>导出、备份与恢复</h3>
+              <button disabled={busy} onClick={() => run(() => api.export())}>
+                导出 Markdown
+              </button>
+              <button disabled={busy} onClick={() => run(() => api.backup())}>
+                备份正式项目 JSON
+              </button>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    await saveWorking();
+                    await api.archive();
+                  })
+                }
+              >
+                备份完整分支档案
+              </button>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    await saveWorking();
+                    await api.bookArchive();
+                  })
+                }
+              >
+                备份整本小说（所有分支）
+              </button>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    await saveWorking();
+                    if (
+                      Object.keys(chapterEdits).length &&
+                      !(await confirmAction("打开恢复工程会离开当前未保存章节。"))
+                    )
+                      return;
+                    if (await api.bookRestore()) {
+                      setSelected(null);
+                      await load();
+                    }
+                  })
+                }
+              >
+                恢复整本小说为新工程
+              </button>
+              <label>
+                恢复用的新分支名
+                <input value={restoreName} onChange={(e) => setRestoreName(e.target.value)} />
+              </label>
+              <button
+                disabled={busy || !restoreName.trim()}
+                onClick={() =>
+                  run(async () => {
+                    await saveWorking();
+                    if (
+                      Object.keys(chapterEdits).length &&
+                      !(await confirmAction("切换到恢复分支会离开当前未保存章节。"))
+                    )
+                      return;
+                    if (await api.restore({name: restoreName})) {
+                      setSelected(null);
+                      setRestoreName("");
+                      await load();
+                    }
+                  })
+                }
+              >
+                恢复备份至新分支
+              </button>
+            </section>
+          </div></div>}
+                {settingsSection==="appearance"&&<><section className="settingCard wide"><h3>外观与正文</h3><div className="appearanceFields"><label>界面主题<select aria-label="界面主题" value={theme} onChange={ev=>{if(ev.target.value!==theme)toggleTheme()}}><option value="light">浅色</option><option value="dark">深色</option></select></label><label>正文字体<select value={appearance.font} onChange={ev=>setAppearance(v=>({...v,font:ev.target.value}))}><option value="serif">Noto Serif SC / 宋体</option><option value="sans">Noto Sans SC / 黑体</option></select></label><label>字号<select value={appearance.size} onChange={ev=>setAppearance(v=>({...v,size:Number(ev.target.value)}))}>{[15,16,17,18,20,22].map(n=><option key={n}>{n}</option>)}</select></label><label>行宽<select value={appearance.width} onChange={ev=>setAppearance(v=>({...v,width:Number(ev.target.value)}))}>{[620,720,780,860,960].map(n=><option key={n}>{n}</option>)}</select></label></div><p className="appearancePreview">临川城的春雨来得毫无征兆。</p></section><section className="settingCard"><h3>快捷键</h3>{[["全局命令面板","Ctrl + K"],["保存草稿","Ctrl + S"],["专注模式","Ctrl + Shift + F"],["新建章节","Ctrl + N"],["关闭弹窗","Esc"]].map(([label,key])=><div className="settingsKey" key={key}><span>{label}</span><kbd>{key}</kbd></div>)}</section><section className="settingCard"><h3>软件更新</h3><UpdatePanel api={api} inline blocked={true} install={async()=>{throw Error("请返回工作台后完成安全更新")}}/><small>安装前返回工作台，保存所有工作副本。</small></section></>}
+              </div>
+              {settingsSection==="lab"&&<><LabPanel api={api} model={model} demo={!!status?.demo} hasSkill={!!status?.skill.includes("A")} embeddingModel={status?.config.embeddingModel} busy={busy} run={run} stage={stage}/><details className="settingCard labBench"><summary>独立匿名测试</summary><section hidden={settingsSection!=="lab"} className="settingCard testCard">
               <h3>独立匿名测试</h3>
               <label>
                 命题
@@ -2435,8 +2694,11 @@ function App() {
               </button>
               <small>{benchResult || "只将匿名正文交给评审；private 目录保存映射和中间结果。"}</small>
             </section>
-          </div></div>
-        </Dialog>
+</details></>}
+            </div>
+          </div>
+          <footer className="settingsFooter"><small>本地优先 · 正式工程配置按作者确认保存</small><button className="primary" disabled={busy||!settingsDirty||!settingsConfig} onClick={()=>void run(async()=>{if(settingsConfig){await api.config(settingsConfig);setStatus(await api.status());setToast("项目参数已保存")}})}><Icon name="check" size={15}/>保存项目设置</button></footer>
+        </main>
       )}
 
       {guide && (

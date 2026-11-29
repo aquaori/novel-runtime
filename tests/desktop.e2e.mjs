@@ -122,7 +122,7 @@ test(
             await page
                 .getByRole("button", { name: "设置", exact: true })
                 .click();
-            await page.getByRole("dialog", { name: "设置" }).waitFor();
+            await page.getByRole("main", { name: "设置" }).waitFor();
             if (process.platform === "win32") {
                 const disabled = await app.evaluate(({ BrowserWindow }) => {
                     const window = BrowserWindow.getAllWindows()[0];
@@ -132,10 +132,10 @@ test(
                         window.isClosable(),
                     ];
                 });
-                assert.deepEqual(disabled, [false, false, false]);
+                assert.deepEqual(disabled, [true, true, true]);
             }
             await page
-                .getByRole("dialog", { name: "设置" })
+                .getByRole("main", { name: "设置" })
                 .getByRole("button", { name: "关闭", exact: true })
                 .click();
             await page
