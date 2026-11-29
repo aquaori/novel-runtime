@@ -2,7 +2,7 @@ import {randomUUID} from "node:crypto";
 import {NovelStore,type Candidate} from "./store.js";
 import {startTask,runTask} from "./production.js";
 import {compileContext,estimateTokens} from "./context.js";
-import {BudgetProvider,ResponsesProvider,type ModelProvider,type GenerateRequest,type Usage} from "./provider.js";
+import {BudgetProvider,ResponsesProvider,InferenceError,type InferenceDiagnostic,type ModelProvider,type GenerateRequest,type Usage} from "./provider.js";
 import {prepareCandidate} from "./chapter-pipeline.js";
 import {auditCandidate} from "./audit.js";
 import {parseStoryGraph,auditStoryGraph} from "./story-graph.js";
@@ -15,7 +15,7 @@ export const labSuites=["offline","connection","harness","memory","consistency",
 export type LabSuite=typeof labSuites[number];
 export interface LabConfig {suites:LabSuite[];maxCalls:number;model:string;includeImportedSkill:boolean;embeddingModel?:string;}
 export interface LabCase {id:string;suite:LabSuite;status:"pass"|"fail"|"skip"|"blocked";ms:number;calls:number;detail:string;data?:unknown;}
-export interface LabRequest {caseId:string;stage:string;ms:number;estimatedInput:number;outputChars?:number;status:"ok"|"error";usage?:Usage;error?:string;outputPreview?:string;}
+export interface LabRequest {caseId:string;stage:string;ms:number;estimatedInput:number;outputChars?:number;status:"ok"|"error";usage?:Usage;error?:string;outputPreview?:string;diagnostic?:InferenceDiagnostic;}
 export interface LabReport {format:"novel-runtime/lab-v1";id:string;started:string;finished?:string;mode:"offline"|"mock"|"live"|"local";model:string;config:LabConfig;calls:number;cases:LabCase[];requests:LabRequest[];samples:{id:string;body:string}[];mapping:{id:string;task:string;mode:BenchMode}[];status:"running"|"completed"|"cancelled";platform:string;version:string;}
 export function labMaxCalls(suites:LabSuite[]){return suites.reduce((n,s)=>n+({offline:0,connection:1,harness:7,memory:1,consistency:2,recovery:2,benchmark:18,embedding:0}[s]),0);}
 export function parseLabConfig(raw:unknown):LabConfig {
@@ -32,6 +32,15 @@ async function expectedReject(fn:()=>Promise<unknown>){try{await fn();}catch{ret
 function safeError(e:unknown){
  const m=e instanceof Error?e.message:"";
  if(m.startsWith("ASSERT: "))return m.slice(0,500);
+ if(e instanceof InferenceError){
+  const d=e.diagnostic;
+  if(d.httpStatus===429||d.code==="subscription_sharing_usage_limit_exceeded")return "quota-or-rate-limit";
+  if(d.httpStatus===401||d.phase==="authorization")return "authorization";
+  if(d.httpStatus===403)return "permission-or-policy";
+  if(d.httpStatus===503||d.code==="subscription_sharing_usage_unavailable"||d.code==="subscription_sharing_user_unavailable")return "service-unavailable";
+  if(d.code==="AbortError")return "cancelled";
+  return [d.phase,d.httpStatus?"HTTP "+d.httpStatus:"",d.code??"",d.param?"param="+d.param:""].filter(Boolean).join(" / ");
+ }
  if(/HTTP 429|quota/i.test(m))return "quota-or-rate-limit";
  if(/HTTP 401|Connect ChatGPT/i.test(m))return "authorization";
  if(/aborted|aborterror/i.test(m))return "cancelled";
@@ -59,7 +68,7 @@ export interface LabOptions {config:LabConfig;mode:LabReport["mode"];provider?:M
 export async function runLab(opts:LabOptions){
  const config=parseLabConfig(opts.config);
  const report:LabReport={format:"novel-runtime/lab-v1",id:randomUUID(),started:new Date().toISOString(),mode:opts.mode,model:config.model,config,calls:0,cases:[],requests:[],samples:[],mapping:[],status:"running",platform:process.platform+" "+process.arch,version:opts.version};
- const update=()=>opts.onUpdate?.(report);let stopped=false,current="";
+ const update=()=>opts.onUpdate?.(report);let stopped=false,current="",stopReason="provider unavailable";
  const provider=opts.providerFactory?.((usage,tag)=>{const i=Number(tag?.replace(/^lab:/,""));if(Number.isSafeInteger(i)&&report.requests[i])report.requests[i].usage=usage;})??opts.provider;
  let failureSnapshot:unknown;
  const requestProvider:ModelProvider={async generate(req:GenerateRequest){
@@ -68,7 +77,7 @@ export async function runLab(opts:LabOptions){
   const t=Date.now(),entry:LabRequest={caseId:current,stage:req.usageTag??(req.instructions.includes("提取本章")?"extract":req.instructions.includes("叙事图谱增量")?"graph":req.instructions.includes("语义一致性核验")?"semantic-audit":req.instructions.includes("审稿")?"review":req.instructions.includes("拟定")||req.instructions.includes("规划短篇")?"plan":req.instructions.includes("quote")?"edit":"write"),ms:0,estimatedInput:estimateTokens(req.instructions)+estimateTokens(req.context)+64,status:"error"};
   const tag="lab:"+report.requests.length;report.calls++;report.requests.push(entry);update();
   try{const out=await provider.generate({...req,usageTag:tag,signal:opts.signal??req.signal});entry.status="ok";entry.outputChars=out.length;entry.outputPreview=out.slice(0,16000);return out;}
-  catch(e){entry.error=safeError(e);if(["quota-or-rate-limit","authorization","cancelled"].includes(entry.error))stopped=true;throw e;}
+  catch(e){entry.error=safeError(e);if(e instanceof InferenceError)entry.diagnostic=e.diagnostic;if(["quota-or-rate-limit","authorization","permission-or-policy","service-unavailable","cancelled"].includes(entry.error)){stopped=true;stopReason=entry.error;}throw e;}
   finally{entry.ms=Date.now()-t;update();}
  }};
  const bounded=new BudgetProvider(requestProvider,48000);
@@ -76,9 +85,10 @@ export async function runLab(opts:LabOptions){
   if(!config.suites.includes(suite))return;
   current=id;failureSnapshot=undefined;opts.onCase?.(id);const start=Date.now(),before=report.calls;
   let row:LabCase={id,suite,status:"pass",ms:0,calls:0,detail:"assertions passed"};
-  if(opts.signal?.aborted||cost&&stopped)row={...row,status:"blocked",detail:opts.signal?.aborted?"cancelled":"provider unavailable"};
+  if(opts.signal?.aborted||cost&&stopped)row={...row,status:"blocked",detail:opts.signal?.aborted?"cancelled":stopReason};
   else if(cost>config.maxCalls-report.calls)row={...row,status:"skip",detail:"insufficient remaining request budget"};
   else try{row.data=await fn();}catch(e){const error=safeError(e);row={...row,status:opts.signal?.aborted||stopped?"blocked":"fail",detail:error,data:failureSnapshot};}
+  if(id==="live-stream"&&row.status!=="pass"){stopped=true;stopReason="connection probe did not pass: "+row.detail;}
   row.ms=Date.now()-start;row.calls=report.calls-before;report.cases.push(row);update();
  }
  async function dbCase<T>(fn:(db:NovelStore)=>Promise<T>|T){const db=new NovelStore(":memory:");try{return await fn(db);}catch(e){try{failureSnapshot=db.archiveRows();}catch{}throw e;}finally{db.close();}}
@@ -109,7 +119,7 @@ export async function runLab(opts:LabOptions){
  await test("live-distant-recall","memory",1,()=>dbCase(async db=>{fixture(db);const c=compileContext(db.context("青铜钥匙 守桥人",2,true),16000,8000);const raw=await bounded.generate({instructions:"仅根据资料回答：阿澄承诺在何时把青铜钥匙交给谁？只输出 JSON 对象，字段 time 和 person。",context:c.text,usageTag:"memory"});const a=JSON.parse(raw.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/g,""));check(typeof a.time==="string"&&a.time.includes("冬至")&&typeof a.person==="string"&&a.person.includes("守桥人"),"distant recall incorrect");return {answer:a,trace:c.trace,estimatedTokens:c.estimatedTokens};}));
  await test("live-semantic-positive","consistency",1,async()=>{const records=[{id:"rule",source:"fixture",text:"银剑已永久销毁且无法修复。",required:true,score:1}];const candidate:Candidate={chapter:{number:1,title:"冲突",body:"阿澄拿出完好的原来那把银剑。"},events:[],expectedRevision:0};const r=await semanticAudit(bounded,candidate,records);check(r.conflicts.some(x=>x.referenceId==="rule"),"known contradiction missed");return r;});
  await test("live-semantic-negative","consistency",1,async()=>{const r=await semanticAudit(bounded,{chapter:{number:1,title:"正常",body:"阿澄没有银剑，空手回家。"},events:[],expectedRevision:0},[{id:"rule",source:"fixture",text:"银剑已永久销毁。",required:true,score:1}]);check(!r.conflicts.length&&!r.rejected,"false positive or invalid evidence");return r;});
- await test("live-resume","recovery",2,()=>dbCase(async db=>{let fail=true;const p:ModelProvider={generate(r){if(fail&&r.instructions.includes("提取本章"))return Promise.reject(Error("synthetic interruption"));return bounded.generate(r);}};const id=startTask(db,{model:config.model,title:"返家",goal:"写一小段回家",query:"",scene:"daily",profile:"quick"});await expectedReject(()=>runTask(db,id,p));check(!!db.job(id)?.stages.write&&db.chapterCount()===0,"no saved write stage");const calls=report.calls;fail=false;const r=await runTask(db,id,p);check(report.calls===calls+1,"completed stage repeated");return {body:r.candidate.chapter.body,stages:Object.keys(db.job(id)?.stages??{})};}));
+ await test("live-resume","recovery",2,()=>dbCase(async db=>{let fail=true;const p:ModelProvider={generate(r){if(fail&&r.instructions.includes("提取本章"))return Promise.reject(Error("synthetic interruption"));return bounded.generate(r);}};const id=startTask(db,{model:config.model,title:"返家",goal:"写一小段回家",query:"",scene:"daily",profile:"quick"});let injected=false;try{await runTask(db,id,p);}catch(e){if(!(e instanceof Error)||e.message!=="synthetic interruption")throw e;injected=true;}check(injected,"expected synthetic interruption");check(!!db.job(id)?.stages.write&&db.chapterCount()===0,"no saved write stage");const calls=report.calls;fail=false;const r=await runTask(db,id,p);check(report.calls===calls+1,"completed stage repeated");return {body:r.candidate.chapter.body,stages:Object.keys(db.job(id)?.stages??{})};}));
  const modules=config.includeImportedSkill?(opts.modules??baseline).filter(m=>/^(00|A|0[1-9]|1[0-7])$/.test(m.id)):baseline;
  if(config.suites.includes("benchmark")){
   for(const task of benchmarkTasks)for(const mode of ["native","full","adaptive"] as BenchMode[]){
