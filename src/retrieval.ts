@@ -72,8 +72,9 @@ export function queryTerms(query:string,entities:EntityLink[]){
  for(const g of q.grams)words.add(g);
  return [...words].slice(0,160);
 }
-export function scoreChunk(text:string,query:string,entities:EntityLink[]){
- const q=expandQuery(query,entities),n=norm(text),matches=q.terms.filter(t=>n.includes(norm(t)));
+export function scoreChunk(text:string,query:string,entities:EntityLink[]){return scoreExpandedChunk(text,expandQuery(query,entities));}
+export function scoreExpandedChunk(text:string,q:ReturnType<typeof expandQuery>){
+ const n=norm(text),matches=q.terms.filter(t=>n.includes(norm(t)));
  const g=grams(text);let overlap=0;for(const token of q.grams)if(g.has(token))overlap++;
  return {score:matches.length*5+overlap/Math.max(1,q.grams.size)*8,reason:[...matches.map(t=>"match:"+t),...(overlap?["bigram:"+overlap]:[])]};
 }

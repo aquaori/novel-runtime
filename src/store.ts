@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { projectNarrative, eventKey, type NarrativeEvent } from "./narrative.js";
 import type { ContextRecord } from "./context.js";
-import {rankRecords,expandQuery,validateEntities,indexTerms,queryTerms,scoreChunk,splitText,type EntityLink} from "./retrieval.js";
+import {rankRecords,expandQuery,validateEntities,indexTerms,queryTerms,scoreExpandedChunk,splitText,type EntityLink} from "./retrieval.js";
 import {checkConstraints,validateConstraints,type Constraint} from "./constraints.js";
 import {parseVolumes,type Volume} from "./library.js";
 import {cosine,unitVector,type EmbeddingProvider} from "./semantic.js";
@@ -432,10 +432,10 @@ export class NovelStore {
     for(let i=0;i<rows.length;i++){const row=rows[i],number=Number(row.number),id="chapter:"+number;seen.add(id);recentIds.add(number);out.push({id,source:id,text:String(row.title)+"\n"+String(row.body),required:true,score:50-i,layer:"recent",reason:["recent-chapter"]});}
     if(terms.length){
       const q=terms.map(t=>'"'+t.replaceAll('"','""')+'"').join(" OR ");
-      const matches=this.db.prepare("SELECT c.*,bm25(chunk_search) AS rank FROM chunk_search JOIN chunks c ON c.id=chunk_search.rowid WHERE chunk_search MATCH ? ORDER BY rank,c.id LIMIT 180").all(q);
+      const matches=this.db.prepare("SELECT c.*,bm25(chunk_search) AS rank FROM chunk_search JOIN chunks c ON c.id=chunk_search.rowid WHERE chunk_search MATCH ? AND (c.parent LIKE 'chapter:%' OR EXISTS (SELECT 1 FROM documents d WHERE d.id=c.parent AND d.required=0 AND (d.status='planned' OR (d.status='canonical' AND d.effective_chapter<=?)))) ORDER BY rank,c.id LIMIT 240").all(q,chapter);
       for(const row of matches){
         const parent=String(row.parent),meta=metadata.get(parent);if(seen.has(parent)||meta&&!knowledgeAvailable(meta,chapter))continue;
-        const text=String(row.text),start=Number(row.start),end=Number(row.end),r=scoreChunk(text,query,entities);
+        const text=String(row.text),start=Number(row.start),end=Number(row.end),r=scoreExpandedChunk(text,expanded);
         if(r.score<=0)continue;
         const source=(parent.startsWith("chapter:")?parent:"document:"+parent)+"#"+start+"-"+end;
         out.push({id:"chunk:"+JSON.stringify([parent,start]),source,text:meta?knowledgeLabel(meta)+text:text,required:false,score:r.score+Math.min(5,Math.abs(Number(row.rank))),layer:meta?.status==="planned"?"outline":"history",reason:["indexed-chunk",...r.reason]});
